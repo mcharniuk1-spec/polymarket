@@ -111,7 +111,23 @@ def analysis_rows(conn: Any, *, kinds_filter: set[str] | None = None) -> Iterabl
                 if kinds_filter is not None and kind not in kinds_filter:
                     continue
                 table = sql.Identifier(SCHEMAS[domain], "observations")
-                if kind in {"instrument", "market"}:
+                if kind == "market":
+                    # Venue feeds can share the same minute. Cap each venue independently so
+                    # ordering by source cannot exclude the Polymarket rows from the live view.
+                    query = sql.SQL("""
+                        with latest as (
+                            select distinct on (source, key) source, kind, key, observed_at, data, first_seen_at, last_seen_at
+                            from {} where kind = %s order by source, key, observed_at desc
+                        ), ranked as (
+                            select latest.*, row_number() over (partition by source order by observed_at desc,
+                                case when jsonb_typeof(data->'volume_24h') = 'number'
+                                     then (data->>'volume_24h')::double precision end desc nulls last, key) as venue_rank
+                            from latest
+                        )
+                        select source, kind, key, observed_at, data, first_seen_at, last_seen_at
+                        from ranked where venue_rank <= %s order by venue_rank, source
+                    """).format(table)
+                elif kind == "instrument":
                     query = sql.SQL("""
                         select * from (
                             select distinct on (source, key) source, kind, key, observed_at, data, first_seen_at, last_seen_at
