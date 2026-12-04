@@ -170,7 +170,16 @@ def evidence(snapshot: dict, question: str = "", market_key: str = "", *, automa
     used = {ref for card in cards for ref in card["evidence_refs"]}
     if automated:
         references = {ref: row for ref, row in references.items() if ref in used}
-    return {"as_of": as_of.isoformat(), "markets": cards, "articles": references, "market_summary": snapshot.get("quantitative", {}).get("summary", [])[:3]}
+    research_context = []
+    if not automated:
+        facts = snapshot.get("briefing_context", [])
+        ranked = sorted(facts, key=lambda row: len(target & _words(row.get("title"))), reverse=True)
+        for row in ranked[:5]:
+            if isinstance(row.get("fact"), str) and row.get("title"):
+                research_context.append({"title": row["title"][:160], "fact": row["fact"][:480],
+                                         "interpretation": str(row.get("interpretation") or "")[:360]})
+    return {"as_of": as_of.isoformat(), "markets": cards, "articles": references,
+            "market_summary": snapshot.get("quantitative", {}).get("summary", [])[:3], "research_context": research_context}
 
 
 def request_review(question: str, packet: dict) -> tuple[dict, dict]:

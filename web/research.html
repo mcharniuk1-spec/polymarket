@@ -187,6 +187,7 @@
           <p id="reports-state" class="caption" role="status">Loading reports…</p>
           <nav class="report-jump" aria-label="Report sections">
             <a href="#country-report">Economy and sovereign credit</a>
+            <a href="#macro-forecast-report">Macroeconomic forecasts</a>
             <a href="#company-report">Companies and AI</a>
             <a href="#strategy-report">Prediction strategy</a>
           </nav>
@@ -203,6 +204,12 @@
             <div id="country-limitations"></div>
           </section>
 
+          <section id="macro-forecast-report" class="panel report-area" aria-labelledby="macro-forecast-title">
+            <div class="panel-head"><div><h2 id="macro-forecast-title">Macroeconomic forecasts</h2><p id="macro-forecast-method"></p></div><div class="controls" id="macro-forecast-country"></div></div>
+            <div id="macro-forecast-table"></div>
+            <p class="caption">MAE is mean absolute error on held-out periods. Bands summarize historical errors. Forecasts are for the next period shown.</p>
+          </section>
+
           <section id="company-report" class="panel report-area" aria-labelledby="company-report-title">
             <div class="panel-head"><div><h2 id="company-report-title">Companies and AI</h2><p id="company-report-context"></p></div><div class="controls" id="company-picker"></div></div>
             <div id="company-highlights"></div>
@@ -212,6 +219,11 @@
             <h3>Valuation scenarios</h3>
             <div id="company-scenarios"></div>
             <div id="company-cash-flow-value"></div>
+            <div id="company-private-validation" hidden>
+              <h3>Internal equity forecast validation</h3>
+              <p class="subtle" id="company-private-validation-context"></p>
+              <div id="company-private-validation-table"></div>
+            </div>
             <div id="company-debt-stress"></div>
             <div id="company-evidence"></div>
           </section>

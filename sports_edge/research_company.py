@@ -320,8 +320,13 @@ def company_report(rows, as_of, news=()):
 
 def with_private_prices(report, raw_rows, as_of):
     """Overlay the owner's private equity history in the loopback dashboard only."""
+    from .research_learning import _quantitative_forecasts
+
     today = as_of.date()
-    prices = _dated_bars(raw_rows, today)
+    rows = list(raw_rows)
+    prices = _dated_bars(rows, today)
+    validation = _quantitative_forecasts(rows, as_of)
+    validation["basis"] = "Raw session prices for this internal sample. No dividend or split-adjusted return claim."
     companies = []
     for company in report.get("companies", []):
         bars = prices.get(company["symbol"])
@@ -348,7 +353,7 @@ def with_private_prices(report, raw_rows, as_of):
                   "adjusted_return_365d_pct": _trend(bars, last, 365)}
         companies.append({**company, "price": price, "scenarios": scenarios, "ratios": ratios,
                           "price_status": "matched" if valid else "unavailable_or_stale"})
-    return {**report, "companies": companies,
+    return {**report, "companies": companies, "private_price_validation": validation,
             "coverage": {**report.get("coverage", {}), "private_price_observations": sum(map(len, prices.values())),
                          "price_count": sum(bool(row.get("price")) for row in companies),
                          "current_valuation_count": sum(row["price_status"] == "matched" for row in companies)}}

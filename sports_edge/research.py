@@ -129,6 +129,10 @@ def publish(*, update_briefing: bool = False) -> dict:
             payload["briefing"] = build_briefing(rows, list(store.report_country_rows(conn)), payload, now)
         else:
             payload["briefing"] = previous
+        payload["briefing_context"] = [
+            {key: item[key] for key in ("title", "fact", "interpretation", "category")}
+            for item in payload["briefing"].get("insights", [])[:18]
+        ]
         populated_domains = {row["domain"] for row in rows}
         complete = len(populated_domains) == len(store.SCHEMAS) and all(source["status"] != "error" for source in observed_sources)
         payload.update(

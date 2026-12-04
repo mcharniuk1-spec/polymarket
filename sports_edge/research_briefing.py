@@ -10,6 +10,7 @@ from urllib.parse import quote, urlsplit
 from .research_company import company_report
 from .research_country import country_report
 from .research_insights import _timestamp
+from .research_macro import macro_forecasts
 from .research_strategy import strategy_report
 
 UKRAINE = re.compile(r"\b(?:ukrain\w*|kyiv|kiev|україн\w*|київ|ндбу|нбу)\b", re.I)
@@ -163,9 +164,11 @@ def build_briefing(rows, country_rows, snapshot, as_of):
         "news": _daily_news(news, as_of),
         "prediction": _daily_prediction(snapshot.get("prediction", {}), as_of),
     }
-    countries = country_report([*country_rows, *(row for row in rows if row["source"] == "world-bank")], as_of)
+    country_history = [*country_rows, *(row for row in rows if row["source"] == "world-bank")]
+    countries = country_report(country_history, as_of)
+    forecasts = macro_forecasts(country_history, as_of)
     companies = company_report(rows, as_of, news)
     strategy = strategy_report(rows, as_of, snapshot.get("learning"))
     insights = [*_credit_insights(country_rows, companies), *daily["quantitative"], *daily["prediction"], *daily["news"]]
     return {"generated_at": as_of.isoformat(), "daily": daily, "country": countries, "company": companies,
-            "strategy": strategy, "insights": insights}
+            "strategy": strategy, "macro_forecasts": forecasts, "insights": insights}

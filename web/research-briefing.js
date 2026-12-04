@@ -2,7 +2,7 @@
 
 const briefing = {
   snapshot: null, pending: false, fetchedAt: 0,
-  country: "", countryTrend: "", countryWindow: "all", countryProfiles: new Map(), countryRequests: new Map(), peer: "", company: "", companyTrend: "", companyPeriod: "", topic: "",
+  country: "", countryTrend: "", countryWindow: "all", countryProfiles: new Map(), countryRequests: new Map(), peer: "", macroCountry: null, company: "", companyTrend: "", companyPeriod: "", topic: "",
 };
 
 const briefingViews = {
@@ -315,6 +315,48 @@ function renderCountryReport(report) {
   for (const note of readArray(report.limits).slice(0, 5)) reportParagraph(limits, typeof note === "string" ? note : note.detail);
 }
 
+function renderMacroForecast(report) {
+  const rows = readArray(report?.rows);
+  const geographies = new Map();
+  for (const row of rows) {
+    if (row.country) geographies.set(row.country, row.country_name || row.country);
+  }
+  const countries = [...geographies].sort(([left, leftName], [right, rightName]) =>
+    Number(right === "UKR") - Number(left === "UKR") || leftName.localeCompare(rightName));
+  const options = [{ key: "", name: "All countries" }, ...countries.map(([key, name]) => ({ key, name }))];
+  if (!options.some((row) => row.key === briefing.macroCountry)) briefing.macroCountry = geographies.has("UKR") ? "UKR" : "";
+  $("macro-forecast-method").textContent = [report?.method, report?.status ? labelOf(report.status) : ""].filter(Boolean).join(" · ");
+
+  const draw = () => {
+    const selected = rows.filter((row) => !briefing.macroCountry || row.country === briefing.macroCountry);
+    const order = new Map(countries.map(([code], index) => [code, index]));
+    selected.sort((left, right) => (order.get(left.country) ?? Infinity) - (order.get(right.country) ?? Infinity) ||
+      String(left.label || left.indicator).localeCompare(String(right.label || right.indicator)));
+    renderTable("macro-forecast-table", ["Country", "Indicator", "Last observed period", "Last observed value", "Forecast period", "Next-period forecast", "Historical error band", "Model", "Model MAE", "Baseline MAE", "Observations / holdout", "Status", "Source"], selected.map((row) => {
+      const unit = row.unit;
+      const errorUnit = unit?.startsWith("%") ? "pp" : unit;
+      const interval = number(row.lower) && number(row.upper)
+        ? indicatorValue(row.lower, unit) + " to " + indicatorValue(row.upper, unit)
+        : "—";
+      const indicator = make("div");
+      indicator.append(make("strong", "", row.label || row.indicator));
+      reportParagraph(indicator, row.frequency);
+      return [
+        row.country_name || row.country, indicator, reportDate(row.last_period), indicatorValue(row.last_value, unit),
+        reportDate(row.next_period), indicatorValue(row.forecast, unit), interval, labelOf(row.model),
+        indicatorValue(row.model_mae, errorUnit), indicatorValue(row.baseline_mae, errorUnit), sample(row.sample_count) + " / " + sample(row.holdout_count),
+        labelOf(row.status), row.reference_url ? briefingLink("Observation series ↗", row.reference_url) : "—",
+      ];
+    }), { empty: "No macroeconomic forecasts are available for this view.", max: 14 });
+  };
+
+  selectControl("macro-forecast-country", "Macroeconomic forecast country", countries.length ? options : [], briefing.macroCountry, (country) => {
+    briefing.macroCountry = country;
+    draw();
+  });
+  draw();
+}
+
 const financialTrends = [
   ["revenue", "Revenue"], ["operating_income", "Operating income"], ["net_income", "Net income"],
   ["debt", "Debt"], ["capex", "Capital expenditure"], ["free_cash_flow", "Free cash flow"], ["price", "Share price"],
@@ -471,10 +513,16 @@ function renderCompanyReport(report) {
       filing.filing_url ? briefingLink("Filing · " + reportDate(filing.filed_at), filing.filing_url) : "—",
     ];
   }), { empty: "No comparable filing or price observations are available.", max: 14 });
+  const validation = report?.private_price_validation;
+  $("company-private-validation").hidden = !readArray(validation?.forecasts).length;
+  $("company-private-validation-context").textContent = [validation?.method, validation?.basis].filter(Boolean).join(" ");
+  renderTable("company-private-validation-table", ["Series", "Holdout", "Model MAE", "Zero-return MAE"], readArray(validation?.forecasts).map((row) => [
+    row.name, sample(row.holdout_count), numericCell(row.model_mae, " pp"), numericCell(row.baseline_mae, " pp"),
+  ]), { empty: "More eligible same-basis sessions are needed." });
 }
 
 function horizonLabel(item) {
-  return item.label || (number(item.horizon_hours) ? sample(item.horizon_hours) + " hours" : "—");
+  return [item.label, number(item.horizon_hours) ? sample(item.horizon_hours) + " hours" : ""].filter(Boolean).join(" · ") || "—";
 }
 
 function renderStrategyModels(strategy) {
@@ -597,6 +645,7 @@ function renderPaperStrategy(paper) {
 function renderBriefing(snapshot) {
   renderBriefCards(snapshot.daily);
   renderCountryReport(snapshot.country);
+  renderMacroForecast(snapshot.macro_forecasts);
   renderCompanyReport(snapshot.company);
   renderStrategyReport(snapshot.strategy);
   renderInsightControls(readArray(snapshot.insights));
