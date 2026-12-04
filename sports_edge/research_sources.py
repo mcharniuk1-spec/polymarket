@@ -221,8 +221,15 @@ def _fred(source: str, limit: int, lookback_days: int, now: datetime):
     series: dict[str, list[dict]] = {identifier: [] for identifier in identifiers}
     for start in range(0, len(identifiers), 8):
         batch = identifiers[start:start + 8]
-        payload = _get("https://fred.stlouisfed.org/graph/fredgraph.csv", {"id": ",".join(batch), "cosd": cutoff})
-        documents = _fred_documents(payload)
+        endpoint = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+        try:
+            documents = _fred_documents(_get(endpoint, {"id": ",".join(batch), "cosd": cutoff}))
+        except SourceError as exc:
+            if "HTTP 404" not in str(exc) or len(batch) == 1:
+                raise
+            # FRED occasionally declines a multi-series historical export while accepting each series.
+            documents = [document for identifier in batch for document in
+                         _fred_documents(_get(endpoint, {"id": identifier, "cosd": cutoff}))]
         seen_columns: set[str] = set()
         for document in documents:
             reader = _csv(document)

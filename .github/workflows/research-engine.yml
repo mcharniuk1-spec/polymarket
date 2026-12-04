@@ -72,7 +72,7 @@ jobs:
               if [[ "$RESEARCH_ALLOW_YAHOO" == 1 ]]; then
                 price_sources=(--source benchmark-bars --source equity-watchlist)
               fi
-              python -m sports_edge.research refresh --source fred --source world-bank --source nasdaq-trader --source sp500-membership --source europe-listings --source twse-listings --source jpx-listings --source hkex-listings --source twse-bars "${price_sources[@]}" --source us-house-filings --source sec-form4 --source sec-fundamentals --source kalshi-resolved --limit 5000 --lookback-days 730
+              python -m sports_edge.research refresh --source fred --source world-bank --source nasdaq-trader --source sp500-membership --source europe-listings --source twse-listings --source jpx-listings --source hkex-listings --source twse-bars "${price_sources[@]}" --source us-house-filings --source sec-form4 --source sec-fundamentals --source issuer-annual-statements --source kalshi-resolved --limit 5000 --lookback-days 730
               python -m sports_edge.research refresh --source polymarket-history --limit 3500 --lookback-days 90
               ;;
           esac

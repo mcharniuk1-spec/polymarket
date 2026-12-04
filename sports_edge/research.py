@@ -100,7 +100,7 @@ def publish() -> dict:
         observed_sources = store.coverage(conn)
         saved = {source["name"] for source in observed_sources}
         known = {name: source_domain(name) for name in available_sources()}
-        known[fundamentals.SOURCE] = "quantitative"
+        known.update({name: "quantitative" for name in (fundamentals.SOURCE, fundamentals.ISSUER_SOURCE)})
         for name, domain in known.items():
             if name not in saved:
                 observed_sources.append({"name": name, "domain": domain, "status": "pending", "rows": 0,
@@ -161,7 +161,7 @@ def main() -> int:
     refresh.add_argument("--archive", type=Path, default=None)
     args = parser.parse_args()
     domains = {source: source_domain(source) for source in available_sources()}
-    domains[fundamentals.SOURCE] = "quantitative"
+    domains.update({name: "quantitative" for name in (fundamentals.SOURCE, fundamentals.ISSUER_SOURCE)})
     if args.command == "sources":
         print(json.dumps(domains, indent=2))
         return 0
@@ -196,6 +196,8 @@ def main() -> int:
                     with store.connection() as conn:
                         counts = fundamentals.mention_counts(store.analysis_rows(conn, kinds_filter={"market", "article"}))
                     return fundamentals.collect_fundamentals(limit=args.limit, lookback_days=args.lookback_days, records=counts)
+                if name == fundamentals.ISSUER_SOURCE:
+                    return fundamentals.collect_verified_statements(limit=args.limit, lookback_days=args.lookback_days)
                 return collect(name, limit=args.limit, lookback_days=args.lookback_days)
             return _ingest(name, domains[name], readings, args.archive)
         max_database_mb = int(os.environ.get("RESEARCH_MAX_DATABASE_MB", "0"))

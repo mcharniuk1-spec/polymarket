@@ -8,12 +8,14 @@ import os
 import re
 import time
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
+from pathlib import Path
 from statistics import median
 from urllib.request import Request, urlopen
 
 
 SOURCE = "sec-fundamentals"
+ISSUER_SOURCE = "issuer-annual-statements"
 FORMS = {"10-K", "10-K/A", "20-F", "20-F/A", "40-F", "40-F/A"}
 FOCUS = {
     "AAPL": (320193, "Apple", "Technology"),
@@ -120,8 +122,6 @@ def annual_facts(document: dict, symbol: str, *, start: date, today: date):
 
 
 def collect_fundamentals(*, limit: int, lookback_days: int, records):
-    from datetime import timedelta
-
     agent = os.environ.get("SEC_USER_AGENT", "").strip()
     if not agent or "@" not in agent:
         raise ValueError("SEC_USER_AGENT requires an organization name and contact address")
@@ -131,6 +131,28 @@ def collect_fundamentals(*, limit: int, lookback_days: int, records):
         yield from annual_facts(_companyfacts(FOCUS[symbol][0], agent), symbol,
                                 start=today - timedelta(days=lookback_days), today=today)
         time.sleep(0.25)
+
+
+def collect_verified_statements(*, limit: int, lookback_days: int):
+    """Replay a small curated set of exact sourced statements, independent of EDGAR fetch availability."""
+    path = Path(__file__).resolve().parent.parent / "config/issuer-annual-statements.json"
+    records = json.loads(path.read_text(encoding="utf-8"))
+    today = date.today()
+    cutoff = today - timedelta(days=lookback_days)
+    observed = 0
+    for data in sorted(records, key=lambda row: row["filed_at"], reverse=True):
+        filed = date.fromisoformat(data["filed_at"])
+        if not cutoff <= filed <= today:
+            continue
+        symbol = data["symbol"]
+        _, company, sector = FOCUS[symbol]
+        yield {"domain": "quantitative", "source": ISSUER_SOURCE, "kind": "fundamentals",
+               "key": f"{symbol}:{data['period_end']}", "observed_at": data["filed_at"],
+               "data": {**data, "company": company, "sector": sector, "currency": "USD",
+                        "fiscal_year": date.fromisoformat(data["period_end"]).year}}
+        observed += 1
+        if observed >= limit:
+            return
 
 
 def _ratio(top, bottom):

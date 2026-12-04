@@ -1,7 +1,7 @@
 import unittest
 from datetime import date
 
-from sports_edge.research_fundamentals import annual_facts, valuations, yield_curve
+from sports_edge.research_fundamentals import annual_facts, collect_verified_statements, valuations, yield_curve
 
 
 class FundamentalsTests(unittest.TestCase):
@@ -27,6 +27,16 @@ class FundamentalsTests(unittest.TestCase):
         self.assertIsNone(valuations(rows + [price], date(2026, 4, 1))[0]["pe_ratio"])
         price["observed_at"] = "2026-02-28"
         self.assertIsNone(valuations(rows + [price], date(2026, 3, 1))[0]["pe_ratio"])
+
+    def test_verified_statements_carry_exact_report_lineage_and_currency(self):
+        rows = list(collect_verified_statements(limit=50, lookback_days=36500))
+        self.assertEqual(len(rows), len({row["key"] for row in rows}))
+        for row in rows:
+            data = row["data"]
+            self.assertTrue(data["filing_url"].startswith("https://www.sec.gov/Archives/edgar/"))
+            self.assertEqual(data["currency"], "USD")
+            self.assertLess(data["period_end"], row["observed_at"])
+            self.assertTrue(data["source_table"])
 
     def test_yield_curve_uses_one_observation_date(self):
         def point(key, stamp, value):
