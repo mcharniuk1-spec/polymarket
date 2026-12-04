@@ -92,10 +92,20 @@ jobs:
               fi
               ;;
             history)
-              collect --source kalshi-archived-history --limit 1300 --lookback-days 540
-              collect --source world-bank-pink-sheet --source bea-sector-profits --limit 16000 --lookback-days 25000
-              collect --source political-history --limit 4000 --lookback-days 30000
-              collect --source polymarket-archived-history --limit 1300 --lookback-days 365
+              core_failed=0
+              collect --no-publish --source kalshi-archived-history --limit 1300 --lookback-days 540 || core_failed=1
+              collect --no-publish --source world-bank-pink-sheet --source bea-sector-profits --limit 16000 --lookback-days 25000 || core_failed=1
+              if ! collect --no-publish --source political-history --limit 4000 --lookback-days 30000; then
+                echo '::warning::The political-history provider returned an error. Previously retained political records are available.'
+              fi
+              if ! collect --no-publish --source polymarket-archived-history --limit 1300 --lookback-days 365; then
+                echo '::warning::The historical Polymarket endpoint returned an error. Check prediction source coverage.'
+              fi
+              python -m sports_edge.research publish
+              if [[ "$core_failed" == 1 ]]; then
+                echo '::error::One or more core historical collectors failed. Available sources were published.'
+                exit 1
+              fi
               ;;
             equities)
               collect --source keyless-us-equity --limit 448 --lookback-days 45
