@@ -7,6 +7,7 @@
     <link rel="icon" href="/favicon.ico" type="image/svg+xml">
     <link rel="stylesheet" href="/research.css">
     <script defer src="/research.js"></script>
+    <script defer src="/research-briefing.js"></script>
   </head>
   <body>
     <a class="skip-link" href="#content">Skip to research</a>
@@ -20,10 +21,12 @@
 
     <div class="workspace">
       <aside class="rail">
-        <nav class="sections" aria-label="Research chapters">
-          <a href="#quantitative" aria-current="page"><span class="nav-mark" aria-hidden="true">▥</span> Quantitative &amp; Trading</a>
-          <a href="#news"><span class="nav-mark" aria-hidden="true">▤</span> News Analysis</a>
-          <a href="#prediction"><span class="nav-mark" aria-hidden="true">◉</span> Prediction Analysis</a>
+        <nav class="sections" aria-label="Research views">
+          <a href="/research#quantitative" data-chapter="quantitative" aria-current="page"><span class="nav-mark" aria-hidden="true">▥</span> Quantitative &amp; Trading</a>
+          <a href="/research#news" data-chapter="news"><span class="nav-mark" aria-hidden="true">▤</span> News Analysis</a>
+          <a href="/research#prediction" data-chapter="prediction"><span class="nav-mark" aria-hidden="true">◉</span> Prediction Analysis</a>
+          <a href="/research/reports" data-chapter="reports"><span class="nav-mark" aria-hidden="true">▦</span> Reports</a>
+          <a href="/research/insights" data-chapter="insights"><span class="nav-mark" aria-hidden="true">◇</span> Insights</a>
         </nav>
 
         <button id="open-assistant" class="assistant-shortcut" type="button">Research assistant <span aria-hidden="true">↘</span></button>
@@ -46,6 +49,7 @@
         <p id="notice" class="notice" role="status">Loading the research snapshot…</p>
 
         <section id="quantitative" class="chapter" aria-label="Quantitative and Trading">
+          <div id="quantitative-daily-cards" class="daily-brief" hidden></div>
           <section class="summary" aria-labelledby="summary-title">
             <h2 id="summary-title">Daily market brief</h2>
             <ul id="quant-summary" class="summary-list"><li>Awaiting recorded observations.</li></ul>
@@ -97,6 +101,7 @@
         </section>
 
         <section id="news" class="chapter" aria-label="News Analysis" hidden>
+          <div id="news-daily-cards" class="daily-brief" hidden></div>
           <div class="panel-grid">
             <section class="panel" aria-labelledby="headlines-title">
               <div class="panel-head"><div><h2 id="headlines-title">Global headlines</h2><p>Publication and archive timestamps with matched entities</p></div><div id="news-controls" class="controls"></div></div>
@@ -125,6 +130,7 @@
         </section>
 
         <section id="prediction" class="chapter" aria-label="Prediction Analysis" hidden>
+          <div id="prediction-daily-cards" class="daily-brief" hidden></div>
           <div class="panel-grid">
             <section class="panel" aria-labelledby="odds-title">
               <div class="panel-head"><div><h2 id="odds-title">Implied probability</h2><p>Observed outcome prices from prediction venues</p></div><div id="odds-controls" class="controls"></div></div>
@@ -175,6 +181,61 @@
             <div class="panel-head"><div><h2 id="prediction-relations-title">Cross-market signals</h2><p>Observed co-movement, sample sizes and lead or lag where measurable</p></div><div id="lag-method"></div></div>
             <div id="prediction-relations"></div>
           </section>
+        </section>
+
+        <section id="reports" class="chapter" aria-label="Reports" hidden>
+          <p id="reports-state" class="caption" role="status">Loading reports…</p>
+          <nav class="report-jump" aria-label="Report sections">
+            <a href="#country-report">Economy and sovereign credit</a>
+            <a href="#company-report">Companies and AI</a>
+            <a href="#strategy-report">Prediction strategy</a>
+          </nav>
+
+          <section id="country-report" class="panel report-area" aria-labelledby="country-report-title">
+            <div class="panel-head"><div><h2 id="country-report-title">Economy and sovereign credit</h2><p id="country-profile-context"></p></div><div class="controls" id="country-picker"></div></div>
+            <div id="country-highlights"></div>
+            <div id="country-risk"></div>
+            <div class="panel-grid even report-charts">
+              <div><h3 id="country-trend-heading">Country trend</h3><div class="report-period-controls"><div class="controls" id="country-trend-picker"></div><div class="controls" id="country-trend-period"></div></div><div id="country-trend"></div></div>
+              <div><h3>Peer comparison</h3><div class="controls" id="country-peer-picker"></div><div id="country-peers"></div></div>
+            </div>
+            <details class="evidence-note"><summary>Indicators and sources</summary><div id="country-indicators"></div></details>
+            <div id="country-limitations"></div>
+          </section>
+
+          <section id="company-report" class="panel report-area" aria-labelledby="company-report-title">
+            <div class="panel-head"><div><h2 id="company-report-title">Companies and AI</h2><p id="company-report-context"></p></div><div class="controls" id="company-picker"></div></div>
+            <div id="company-highlights"></div>
+            <div class="report-company-chart"><h3>Company trend</h3><div class="report-period-controls"><div class="controls" id="company-period-picker"></div><div class="controls" id="company-trend-picker"></div></div><div id="company-trend"></div></div>
+            <h3>Debt, valuation and P&amp;L</h3>
+            <div id="company-financials"></div>
+            <h3>Valuation scenarios</h3>
+            <div id="company-scenarios"></div>
+            <div id="company-cash-flow-value"></div>
+            <div id="company-debt-stress"></div>
+            <div id="company-evidence"></div>
+          </section>
+
+          <section id="strategy-report" class="panel report-area" aria-labelledby="strategy-report-title">
+            <div class="panel-head"><div><h2 id="strategy-report-title">Prediction strategy</h2><p id="strategy-report-context"></p></div></div>
+            <div class="panel-grid even report-charts">
+              <div><h3>Model selection and evaluation</h3><div id="strategy-models"></div><details class="evidence-note"><summary>Candidate comparison and split dates</summary><div id="strategy-candidates"></div></details></div>
+              <div><h3>Coverage by horizon</h3><div id="strategy-horizons"></div></div>
+            </div>
+            <details class="evidence-note"><summary>Statistical relationships and beta</summary><div id="strategy-factors"></div></details>
+            <details class="evidence-note"><summary>Paper backtest and assumptions</summary><div id="strategy-paper"></div><div id="strategy-equity"></div><div id="strategy-ledger"></div><div id="strategy-diagnostics"></div></details>
+            <h3>Research watchlist</h3>
+            <div id="strategy-watchlist"></div>
+          </section>
+        </section>
+
+        <section id="insights" class="chapter" aria-label="Insights" hidden>
+          <p id="insights-state" class="caption" role="status">Loading insights…</p>
+          <div class="forecast-tools insights-controls">
+            <label for="insight-search">Find an insight</label><input id="insight-search" type="search" placeholder="Country, company or market" autocomplete="off">
+            <div class="controls" id="insight-topics"></div>
+          </div>
+          <div id="insights-list" class="insights-list"></div>
         </section>
 
         <section id="research-assistant" class="panel assistant-panel" aria-labelledby="assistant-title">

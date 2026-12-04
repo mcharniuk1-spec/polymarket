@@ -26,6 +26,18 @@
       "destination": "/web/research.html"
     },
     {
+      "source": "/research/reports",
+      "destination": "/web/research.html"
+    },
+    {
+      "source": "/research/insights",
+      "destination": "/web/research.html"
+    },
+    {
+      "source": "/research-briefing.js",
+      "destination": "/web/research-briefing.js"
+    },
+    {
       "source": "/research.css",
       "destination": "/web/research.css"
     },

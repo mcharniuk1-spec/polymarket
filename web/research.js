@@ -1,9 +1,12 @@
 "use strict";
 
+const routedViews = { "/research/reports": "reports", "/research/insights": "insights" };
 const sections = {
   quantitative: ["Quantitative & Trading", "Follow regional and sector performance, economic releases, commodities and public trading disclosures."],
   news: ["News Analysis", "Follow global coverage and trace stories to companies, people and public trading disclosures."],
   prediction: ["Prediction Analysis", "Compare market-implied probabilities and inspect related prices and headlines."],
+  reports: ["Research Reports", "Compare country fundamentals, company financials and prediction strategies."],
+  insights: ["Research Insights", "Review market observations, interpretations and linked evidence."],
 };
 const state = { payload: null, refreshing: false, asset: "", market: "", region: "" };
 const $ = (id) => document.getElementById(id);
@@ -766,7 +769,7 @@ function marketFor(key, source) {
 function marketAnchor(title, key) {
   if (typeof key !== "string" || !key || key.length > 240) return make("span", "", title);
   const link = make("a", "data-link", title);
-  link.href = "#prediction/" + encodeURIComponent(key);
+  link.href = (routedViews[location.pathname.replace(/\/$/, "")] ? "/research" : "") + "#prediction/" + encodeURIComponent(key);
   return link;
 }
 
@@ -1185,14 +1188,16 @@ function renderCoverage(rows) {
 
 function showChapter() {
   const [hash, encoded] = location.hash.slice(1).split("/", 2);
-  const chapter = Object.hasOwn(sections, hash) ? hash : "quantitative";
+  const route = routedViews[location.pathname.replace(/\/$/, "")];
+  const chartChapter = ["quantitative", "news", "prediction"].includes(hash) ? hash : "quantitative";
+  const chapter = route || chartChapter;
   const [title, description] = sections[chapter];
   $("page-title").textContent = title;
   $("page-description").textContent = description;
   document.title = title + " · Polymarket Research";
   for (const key of Object.keys(sections)) $(key).hidden = chapter !== key;
   for (const link of document.querySelectorAll(".sections a")) {
-    if (link.hash === "#" + chapter) link.setAttribute("aria-current", "page");
+    if (link.dataset.chapter === chapter) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   if (chapter === "prediction" && encoded) {
@@ -1225,7 +1230,7 @@ function render(snapshot) {
   const updated = snapshot.updated_at || snapshot.generated_at;
   const storage = typeof snapshot.storage === "string" ? snapshot.storage : snapshot.storage?.backend;
   $("feed-time").textContent = [storage, updated ? dateText(updated, fullTime) + " UTC" : "No recorded refresh"].filter(Boolean).join(" · ");
-  $("snapshot-date").hidden = !updated;
+  $("snapshot-date").hidden = !updated || Boolean(routedViews[location.pathname.replace(/\/$/, "")]);
   if (updated) $("snapshot-date").textContent = dateText(updated, fullDate) + " UTC";
   const notice = $("notice");
   notice.hidden = ["ok", "ready"].includes(status);
@@ -1250,6 +1255,7 @@ async function refresh(manual) {
   state.refreshing = true;
   $("refresh").disabled = true;
   void refreshLearning(manual);
+  void window.researchBriefing?.refresh(manual);
   try {
     const response = await fetch("/api/research", { cache: "no-store", signal: AbortSignal.timeout(18000) });
     if (!response.ok) throw new Error("Dashboard request failed");
@@ -1258,6 +1264,7 @@ async function refresh(manual) {
     render(snapshot);
     state.payload = snapshot;
     if (learning.snapshot) renderLearningForecasts();
+    window.researchBriefing?.reconcileMarkets();
     updateAssistantContext();
   } catch {
     if (!state.payload) render({ status: "error" });
@@ -1289,9 +1296,9 @@ document.addEventListener("visibilitychange", syncMarketStream);
 window.addEventListener("pagehide", closeMarketStream);
 window.addEventListener("pageshow", syncMarketStream);
 window.addEventListener("hashchange", showChapter);
-for (const link of document.querySelectorAll(".sections a")) {
+for (const link of document.querySelectorAll(".sections a[href*='#']")) {
   link.addEventListener("click", (event) => {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    if (routedViews[location.pathname.replace(/\/$/, "")] || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
     event.preventDefault();
     history.pushState(null, "", link.hash);
     showChapter();

@@ -187,3 +187,39 @@ details.evidence-note summary { cursor: pointer; font-weight: 700; }
 .holdout-evidence { margin-top: 9px; }
 .holdout-evidence summary { cursor: pointer; font-weight: 690; }
 .holdout-evidence .feed-list { padding: 5px 0 0 10px; }
+.report-jump { display: flex; flex-wrap: wrap; gap: 7px 15px; padding: 8px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.report-jump a { font-size: 13px; font-weight: 690; color: var(--positive); text-underline-offset: 3px; }
+.report-area { scroll-margin-block: 16px; }
+.report-area > h3 { margin-top: 16px; margin-bottom: 7px; }
+.report-charts { margin-block: 15px; }
+.report-charts .controls { margin-block: 8px; }
+.report-area .evidence-note, .report-area .report-evidence { margin-top: 12px; }
+.daily-brief { background: #e8eee6; border-left: 3px solid #38604c; padding: 14px 17px; }
+.daily-brief-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 5px 15px; }
+.daily-brief-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 11px 15px; margin-top: 9px; }
+.daily-brief-grid article { min-width: 0; }
+.daily-brief-grid p { margin: 3px 0 0; }
+.insights-controls { margin: 0; }
+.insights-list { display: grid; gap: 12px; }
+.insight-card { border-left: 3px solid #8a9b88; }
+.insight-card[data-severity="high"] { border-color: var(--negative); }
+.insight-card[data-severity="watch"] { border-color: var(--accent); }
+.insight-card > h2 { margin: 4px 0 11px; }
+.insight-detail { display: grid; grid-template-columns: minmax(110px, .34fr) minmax(0, 1fr); gap: 6px 12px; margin: 0; }
+.insight-detail dt { font-weight: 700; }
+.insight-detail dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.report-evidence { display: flex; flex-wrap: wrap; gap: 5px 12px; margin: 6px 0 0; padding: 0; list-style: none; }
+.report-evidence a { overflow-wrap: anywhere; }
+.risk-note { padding: 8px 11px; background: #f4ede0; border-left: 2px solid #a47737; margin: 8px 0; }
+.risk-note p { margin: 4px 0; }
+.report-watch { display: grid; gap: 10px; }
+.report-watch .feed-list { padding: 5px 0 0 10px; }
+@media (max-width: 740px) {
+  .report-jump { gap: 5px 12px; }
+  .insight-detail { grid-template-columns: 1fr; gap: 4px; }
+  .insight-detail dd:not(:last-child) { margin-bottom: 7px; }
+}
+.report-company-chart { margin: 15px 0 18px; }
+.report-company-chart .controls { margin-block: 8px; }
+.report-period-controls { display: flex; flex-wrap: wrap; align-items: start; gap: 7px; }
+#company-cash-flow-value:not(:empty), #company-debt-stress:not(:empty) { margin-top: 16px; }

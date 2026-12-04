@@ -28,6 +28,9 @@ WEB_DIR = ROOT / "web"
 RESEARCH_STATIC = {
     "/": ("research.html", "text/html; charset=utf-8"),
     "/research": ("research.html", "text/html; charset=utf-8"),
+    "/research/reports": ("research.html", "text/html; charset=utf-8"),
+    "/research/insights": ("research.html", "text/html; charset=utf-8"),
+    "/research-briefing.js": ("research-briefing.js", "application/javascript; charset=utf-8"),
     "/paper": ("index.html", "text/html; charset=utf-8"),
     "/research.js": ("research.js", "application/javascript; charset=utf-8"),
     "/research.css": ("research.css", "text/css; charset=utf-8"),
@@ -100,7 +103,7 @@ def get_state() -> DashboardState:
 class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         route = urlparse(self.path).path
-        if route.startswith("/downloads/") or route in {"/styles.css", "/app.js", "/favicon.ico", "/api/health", "/api/research", "/api/learning", *RESEARCH_STATIC, "/api/summary", "/api/forecasts", "/api/odds-history", "/api/report", "/api/all", "/api/multi-agent", "/api/intelligence", "/api/intelligence-refresh", "/api/cron-refresh", "/api/cron-collector", "/api/cron-daily", "/api/codex-queue", "/api/run-history", "/api/model-state", "/api/correlation-matrix", *CONTRACT_API_ROUTES}:
+        if route.startswith("/downloads/") or route in {"/styles.css", "/app.js", "/favicon.ico", "/api/health", "/api/research", "/api/learning", "/api/briefing", *RESEARCH_STATIC, "/api/summary", "/api/forecasts", "/api/odds-history", "/api/report", "/api/all", "/api/multi-agent", "/api/intelligence", "/api/intelligence-refresh", "/api/cron-refresh", "/api/cron-collector", "/api/cron-daily", "/api/codex-queue", "/api/run-history", "/api/model-state", "/api/correlation-matrix", *CONTRACT_API_ROUTES}:
             self.send_response(200)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -114,12 +117,16 @@ class Handler(BaseHTTPRequestHandler):
             name, content_type = RESEARCH_STATIC[route]
             return self._send_file(WEB_DIR / name, content_type)
         if route == "/api/learning":
-            snapshot = research_dashboard_payload()
-            return self._send_json(snapshot.get("learning", {}))
+            return self._send_json(research_dashboard_payload("learning"))
+        if route == "/api/briefing":
+            from .research_store import briefing_payload
+
+            try:
+                return self._send_json(briefing_payload(parse_qs(parsed.query).get("country", [None])[0], private=self._local_research_request()))
+            except ValueError:
+                return self._send_json({"status": "invalid_country"}, 400)
         if route == "/api/research":
-            snapshot = research_dashboard_payload()
-            snapshot.pop("learning", None)
-            return self._send_json(snapshot)
+            return self._send_json(research_dashboard_payload(summary=True))
         if route == "/styles.css":
             return self._send_file(WEB_DIR / "styles.css", "text/css; charset=utf-8")
         if route == "/app.js":
@@ -235,14 +242,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(drain_codex_queue(limit=limit))
         self.send_error(404, "Not found")
 
-    def _research_assistant(self) -> None:
-        from .research_assistant import AssistantUnavailable, interactive
-
+    def _local_research_request(self) -> bool:
         address, port = self.server.server_address[:2]
         allowed_hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
         host, origin = self.headers.get("Host"), self.headers.get("Origin")
-        if (address != "127.0.0.1" or self.client_address[0] != "127.0.0.1" or host not in allowed_hosts
-                or (origin is not None and origin != f"http://{host}")):
+        return (address == "127.0.0.1" and self.client_address[0] == "127.0.0.1" and host in allowed_hosts
+                and (origin is None or origin == f"http://{host}") and self.headers.get("Sec-Fetch-Site") != "cross-site")
+
+    def _research_assistant(self) -> None:
+        from .research_assistant import AssistantUnavailable, interactive
+
+        if not self._local_research_request():
             return self._send_json({"status": "forbidden"}, 403)
         try:
             length = int(self.headers.get("Content-Length", "0"))

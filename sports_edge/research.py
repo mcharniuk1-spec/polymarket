@@ -10,7 +10,7 @@ import re
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 
@@ -88,10 +88,15 @@ def _ingest(source: str, domain: str, collector, archive: Path | None) -> dict:
             Path(temp).unlink(missing_ok=True)
 
 
-def publish() -> dict:
+def publish(*, update_briefing: bool = False) -> dict:
     from psycopg.types.json import Jsonb
 
-    from .research_insights import build_insights
+    from .research_briefing import build_briefing
+    from .research_company import SOURCES as COMPANY_SOURCES
+    from .research_country import COUNTRY_SOURCES
+    from .research_private_equity import SOURCE as PRIVATE_EQUITY
+    from .research_horizon_history import SOURCE as HORIZON_SOURCE
+    from .research_insights import _timestamp, build_insights
     from .research_cycle import learning_state, recent_reviews
     from .research_sources import available_sources, source_domain
 
@@ -102,7 +107,9 @@ def publish() -> dict:
         saved = {source["name"] for source in observed_sources}
         known = {name: source_domain(name) for name in available_sources()}
         known.update({name: "quantitative" for name in (fundamentals.SOURCE, fundamentals.ISSUER_SOURCE, "twse-equity-history")})
+        known.update({name: "quantitative" for name in (*COMPANY_SOURCES, *COUNTRY_SOURCES, PRIVATE_EQUITY)})
         known["kalshi-training-history"] = "prediction"
+        known[HORIZON_SOURCE] = "prediction"
         known["gdelt-2026-sample"] = "news"
         for name, domain in known.items():
             if name not in saved:
@@ -115,6 +122,13 @@ def publish() -> dict:
         payload["learning"]["assistant_reviews"] = recent_reviews(conn)
         payload["quantitative"]["valuations"] = fundamentals.valuations(rows, now.date())
         payload["quantitative"]["yield_curve"] = fundamentals.yield_curve(rows)
+        previous_row = conn.execute("select payload -> 'briefing' from research_ops.dashboard where singleton").fetchone()
+        previous = previous_row[0] if previous_row else None
+        updated = _timestamp(previous.get("generated_at")) if previous else None
+        if update_briefing or updated is None or now - updated >= timedelta(hours=2):
+            payload["briefing"] = build_briefing(rows, list(store.report_country_rows(conn)), payload, now)
+        else:
+            payload["briefing"] = previous
         populated_domains = {row["domain"] for row in rows}
         complete = len(populated_domains) == len(store.SCHEMAS) and all(source["status"] != "error" for source in observed_sources)
         payload.update(
@@ -149,6 +163,10 @@ def sync_archive(root: Path) -> int:
 
 def main() -> int:
     from .research_sources import available_sources, collect, source_domain
+    from .research_company import SOURCES as COMPANY_SOURCES, collect_company
+    from .research_country import COUNTRY_SOURCES, collect_country
+    from .research_private_equity import SOURCE as PRIVATE_EQUITY, collect_equity
+    from .research_horizon_history import SOURCE as HORIZON_SOURCE, collect_horizon_history
     from .research_training_history import SOURCE as TRAINING_SOURCE, collect_training_history
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -169,8 +187,10 @@ def main() -> int:
     domains = {source: source_domain(source) for source in available_sources()}
     domains.update({name: "quantitative" for name in (fundamentals.SOURCE, fundamentals.ISSUER_SOURCE)})
     domains[TRAINING_SOURCE] = "prediction"
+    domains[HORIZON_SOURCE] = "prediction"
     domains["twse-equity-history"] = "quantitative"
     domains["gdelt-2026-sample"] = "news"
+    domains.update({name: "quantitative" for name in (*COMPANY_SOURCES, *COUNTRY_SOURCES, PRIVATE_EQUITY)})
     if args.command == "sources":
         print(json.dumps(domains, indent=2))
         return 0
@@ -179,7 +199,8 @@ def main() -> int:
             parser.error("--limit must be 1..100000 and --lookback-days must be 1..30000")
         if set(args.source) - domains.keys():
             parser.error("unknown --source; use the sources command to list available sources")
-        historical_only = {"gdelt-2026-sample", "news-history-2026", "twse-equity-history", TRAINING_SOURCE}
+        historical_only = {"gdelt-2026-sample", "news-history-2026", "twse-equity-history", TRAINING_SOURCE, HORIZON_SOURCE,
+                           *COMPANY_SOURCES, *COUNTRY_SOURCES, PRIVATE_EQUITY}
         chosen = list(dict.fromkeys(args.source + [name for name, domain in domains.items()
                                                   if domain in args.domain and name not in historical_only]))
         if not chosen:
@@ -198,7 +219,7 @@ def main() -> int:
             print(json.dumps({"replayed_observations": sync_archive(args.archive)}))
             return 0
         if args.command == "publish":
-            payload = publish()
+            payload = publish(update_briefing=True)
             print(json.dumps({"status": payload["status"], "generated_at": payload["generated_at"]}))
             return 0
         def run(name):
@@ -209,6 +230,14 @@ def main() -> int:
                     return fundamentals.collect_fundamentals(limit=args.limit, lookback_days=args.lookback_days, records=counts)
                 if name == fundamentals.ISSUER_SOURCE:
                     return fundamentals.collect_verified_statements(limit=args.limit, lookback_days=args.lookback_days)
+                if name == PRIVATE_EQUITY:
+                    return collect_equity(limit=args.limit, lookback_days=args.lookback_days)
+                if name in COUNTRY_SOURCES:
+                    return collect_country(name, limit=args.limit, lookback_days=args.lookback_days)
+                if name in COMPANY_SOURCES:
+                    return collect_company(name, limit=args.limit, lookback_days=args.lookback_days)
+                if name == HORIZON_SOURCE:
+                    return collect_horizon_history(limit=args.limit, lookback_days=args.lookback_days)
                 if name == TRAINING_SOURCE:
                     return collect_training_history(min(args.limit, 1200), min(args.lookback_days, 365))
                 if name == "twse-equity-history":
@@ -230,7 +259,9 @@ def main() -> int:
             results = list(pool.map(run, (name for name in chosen if name != fundamentals.SOURCE)))
         if fundamentals.SOURCE in chosen:
             results.append(run(fundamentals.SOURCE))
-        payload = publish()
+        force_report = any(result["status"] == "ready" and result["name"] in {*COUNTRY_SOURCES, *COMPANY_SOURCES, HORIZON_SOURCE}
+                           for result in results)
+        payload = publish(update_briefing=force_report)
         print(json.dumps({"status": payload["status"], "generated_at": payload["generated_at"], "sources": results}))
         return 0 if any(result["status"] == "ready" for result in results) else 2
     except Exception as exc:

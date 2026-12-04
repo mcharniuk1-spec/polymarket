@@ -4,6 +4,4 @@ from sports_edge.vercel_api import JsonHandler
 
 class handler(JsonHandler):
     def do_GET(self):
-        snapshot = dashboard_payload()
-        snapshot.pop("learning", None)
-        self.send_json(snapshot, cache_seconds=30)
+        self.send_json(dashboard_payload(summary=True), cache_seconds=30)

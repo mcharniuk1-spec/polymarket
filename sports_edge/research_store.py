@@ -153,10 +153,18 @@ def analysis_rows(conn: Any, *, kinds_filter: set[str] | None = None) -> Iterabl
                          where kind = 'article' and source in ('news-history-2026', 'gdelt-2026-sample')
                          order by observed_at desc, key limit 6000)
                     """).format(table, table)
+                elif kind == "series":
+                    from .research_country import COUNTRY_SOURCES
+
+                    query = sql.SQL("""
+                        select source, kind, key, observed_at, data, first_seen_at, last_seen_at
+                        from {} where kind = %s and not (source = any({}))
+                        order by observed_at desc, source, key limit %s
+                    """).format(table, sql.Literal(list(COUNTRY_SOURCES)))
                 elif kind == "bar":
                     query = sql.SQL("""
                         (select source, kind, key, observed_at, data, first_seen_at, last_seen_at from {}
-                         where kind = %s and source not in ('benchmark-bars', 'equity-watchlist', 'twse-equity-history')
+                         where kind = %s and source not in ('benchmark-bars', 'equity-watchlist', 'twse-equity-history', 'keyless-us-equity')
                          order by observed_at desc, source, key limit %s)
                         union all
                         (select source, kind, key, observed_at, data, first_seen_at, last_seen_at from {}
@@ -198,19 +206,90 @@ def analysis_rows(conn: Any, *, kinds_filter: set[str] | None = None) -> Iterabl
                        "first_seen_at": row["first_seen_at"].isoformat(), "last_seen_at": row["last_seen_at"].isoformat()}
 
 
-def dashboard_payload() -> dict:
+def report_country_rows(conn: Any, country: str | None = None) -> Iterable[dict]:
+    from psycopg.rows import dict_row
+
+    from .research_country import COUNTRY_SOURCES, INDICATORS
+
+    with conn.cursor(row_factory=dict_row) as cursor:
+        query = """
+            select source, kind, key, observed_at, data, first_seen_at, last_seen_at
+            from quant_research.observations where source = any(%s) and kind = 'series'
+        """
+        parameters = [list(COUNTRY_SOURCES)]
+        if country:
+            query += " and key = any(%s)"
+            parameters[0].append("world-bank")
+            parameters.append([f"{country}:{indicator}" for indicator in INDICATORS])
+        records = cursor.execute(query, parameters)
+        for row in records:
+            yield {**row, "domain": "quantitative", "observed_at": row["observed_at"].isoformat(),
+                   "first_seen_at": row["first_seen_at"].isoformat(), "last_seen_at": row["last_seen_at"].isoformat()}
+
+
+def dashboard_payload(section: str | None = None, *, summary: bool = False) -> dict:
     if not (os.environ.get("RESEARCH_READ_DATABASE_URL") or os.environ.get("RESEARCH_DATABASE_URL")):
-        return empty_dashboard("unconfigured", "The research database connection is unconfigured.")
+        return {} if section is not None else empty_dashboard("unconfigured", "The research database connection is unconfigured.")
     try:
         with connection(read_only=True) as conn:
             with conn.transaction():
                 conn.execute("set transaction read only")
                 conn.execute("set local statement_timeout = '4s'")
-                row = conn.execute("select payload from research_ops.dashboard where singleton").fetchone()
-        return row[0] if row else empty_dashboard("empty", "Waiting for the first research refresh.")
+                if section is not None:
+                    row = conn.execute("select payload -> %s::text from research_ops.dashboard where singleton", (section,)).fetchone()
+                elif summary:
+                    row = conn.execute("select payload - 'learning' - 'briefing' from research_ops.dashboard where singleton").fetchone()
+                else:
+                    row = conn.execute("select payload - 'briefing' from research_ops.dashboard where singleton").fetchone()
+        if section is not None:
+            return row[0] if row and row[0] else {}
+        return row[0] if row and row[0] else empty_dashboard("empty", "Waiting for the first research refresh.")
     except Exception:
         # Connection errors can contain private server details. Keep diagnostics out of the public API.
-        return empty_dashboard("unavailable", "The research snapshot is temporarily unavailable.")
+        return {} if section is not None else empty_dashboard("unavailable", "The research snapshot is temporarily unavailable.")
+
+
+def private_equity_rows(conn: Any) -> Iterable[dict]:
+    from psycopg.rows import dict_row
+
+    with conn.cursor(row_factory=dict_row) as cursor:
+        records = cursor.execute("""
+            select source, kind, key, observed_at, data
+            from quant_research.observations where source = 'keyless-us-equity' and kind = 'bar'
+              and observed_at >= now() - interval '750 days'
+            order by key, observed_at
+        """)
+        for row in records:
+            yield {**row, "domain": "quantitative", "observed_at": row["observed_at"].isoformat()}
+
+
+def briefing_payload(country: str | None = None, *, private: bool = False) -> dict:
+    if country is None:
+        snapshot = dashboard_payload("briefing")
+        if private and snapshot.get("company", {}).get("companies"):
+            from .research_company import with_private_prices
+
+            try:
+                with connection(read_only=True) as conn:
+                    conn.execute("set transaction read only")
+                    conn.execute("set local statement_timeout = '4s'")
+                    snapshot["company"] = with_private_prices(snapshot["company"], private_equity_rows(conn), datetime.now(timezone.utc))
+            except Exception:
+                snapshot["company"]["private_price_status"] = "unavailable"
+        return snapshot
+    import re
+    from .research_country import country_report
+
+    if not re.fullmatch(r"[A-Z]{3}", country):
+        raise ValueError("Invalid country code")
+    try:
+        # Only the requested country's published records are selected.
+        with connection(read_only=not private) as conn:
+            conn.execute("set transaction read only")
+            conn.execute("set local statement_timeout = '8s'")
+            return {"country": country_report(report_country_rows(conn, country), datetime.now(timezone.utc), country_code=country)}
+    except Exception:
+        return {"country": {"status": "unavailable", "countries": []}}
 
 
 def empty_dashboard(status: str, detail: str) -> dict:

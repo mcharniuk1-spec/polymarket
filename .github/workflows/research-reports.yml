@@ -1,0 +1,102 @@
+name: Global Research Reports
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Refresh reports or verify OpenAI access
+        type: choice
+        options: [rates, countries, companies, equities, openai-probe]
+        default: rates
+  schedule:
+    - cron: '5 8 * * 1-5'
+    - cron: '53 5 * * 1'
+    - cron: '23 23 * * 1-5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: research-reports-${{ inputs.mode == 'openai-probe' && 'openai-access' || 'refresh' }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: inputs.mode == 'openai-probe'
+        with:
+          python-version: '3.11'
+      - name: Verify the configured OpenAI model
+        if: inputs.mode == 'openai-probe'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          python - <<'PY'
+          from sports_edge.research_assistant import MODEL, api_request
+          metadata = api_request(f"models/{MODEL}")
+          if metadata.get("id") != MODEL:
+              raise SystemExit("OpenAI returned unexpected model metadata")
+          print(f"GitHub Actions has authenticated OpenAI access to {MODEL}.")
+          PY
+      - uses: actions/setup-python@v5
+        if: inputs.mode != 'openai-probe'
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Install PostgreSQL driver
+        if: inputs.mode != 'openai-probe'
+        run: python -m pip install 'psycopg[binary]==3.2.9'
+      - name: Refresh and publish research evidence
+        if: inputs.mode != 'openai-probe'
+        env:
+          RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
+          RESEARCH_MAX_DATABASE_MB: ${{ vars.RESEARCH_MAX_DATABASE_MB || '420' }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          REQUESTED_MODE: ${{ inputs.mode }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          set -euo pipefail
+
+          collect() {
+            local output status=0
+            output=$(python -m sports_edge.research refresh "$@") || status=$?
+            printf '%s\n' "$output"
+            if [[ "$status" == 2 && -z "$output" ]]; then
+              echo '::warning::Collection paused at the database size limit.'
+              return 0
+            fi
+            [[ "$status" == 0 || "$status" == 2 ]] &&
+              jq -e '.sources | (length > 0) and all(.[]; .status != "error")' <<< "$output" >/dev/null
+          }
+
+          mode="${REQUESTED_MODE:-rates}"
+          case "$SCHEDULE" in
+            '53 5 * * 1') mode=weekly ;;
+            '23 23 * * 1-5') mode=equities ;;
+          esac
+          case "$mode" in
+            rates)
+              collect --workers 1 --source nbu-policy-rate --source nbu-bank-rates --source bis-policy-rates --limit 4500 --lookback-days 180
+              ;;
+            countries|weekly)
+              collect --source world-bank-country --limit 24000 --lookback-days 1825
+              if [[ "$mode" == weekly ]]; then
+                collect --source issuer-company-statements --limit 100 --lookback-days 2200
+              fi
+              ;;
+            equities)
+              collect --source keyless-us-equity --limit 448 --lookback-days 45
+              ;;
+            companies)
+              collect --source issuer-company-statements --limit 100 --lookback-days 2200
+              if ! collect --source sec-company-history --limit 16 --lookback-days 3650; then
+                echo '::warning::EDGAR CompanyFacts was unavailable. The dashboard retains source-linked issuer statements.'
+              fi
+              ;;
+          esac

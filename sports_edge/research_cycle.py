@@ -220,7 +220,7 @@ def main():
     args = parser.parse_args()
     try:
         result = train() if args.mode == "train" else review()
-        publish()
+        publish(update_briefing=args.mode == "train")
         print(json.dumps(result, ensure_ascii=False))
         accepted = {"ready", "slot_already_attempted", "insufficient_matched_news"}
         return 0 if result["status"] in accepted else 2
