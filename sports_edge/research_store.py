@@ -13,7 +13,10 @@ SCHEMAS = {
     "news": "news_research",
     "prediction": "prediction_research",
 }
-MIGRATION = "supabase/migrations/20261204133000_research_engine.sql"
+MIGRATIONS = (
+    "supabase/migrations/20261204133000_research_engine.sql",
+    "supabase/migrations/20261204172000_web_country_series.sql",
+)
 ANALYSIS_LIMITS = {
     "quantitative": {"series": 35_000, "bar": 45_000, "instrument": 12_000, "disclosure": 2_500, "fundamentals": 1_000},
     "news": {"article": 6_000},
@@ -40,10 +43,11 @@ def connection(*, read_only: bool = False) -> Any:
 
 
 def migrate(conn: Any) -> None:
-    sql = (Path(__file__).resolve().parent.parent / MIGRATION).read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parent.parent
     with conn.transaction():
         conn.execute("select pg_advisory_xact_lock(hashtext('polymarket-research-migration'))")
-        conn.execute(sql)
+        for migration in MIGRATIONS:
+            conn.execute((root / migration).read_text(encoding="utf-8"))
 
 
 def normalize(row: dict, domain: str, source: str) -> dict:
@@ -206,22 +210,27 @@ def analysis_rows(conn: Any, *, kinds_filter: set[str] | None = None) -> Iterabl
                        "first_seen_at": row["first_seen_at"].isoformat(), "last_seen_at": row["last_seen_at"].isoformat()}
 
 
-def report_country_rows(conn: Any, country: str | None = None) -> Iterable[dict]:
+def report_country_rows(conn: Any, country: str | None = None, *, published: bool = False) -> Iterable[dict]:
     from psycopg.rows import dict_row
 
     from .research_country import COUNTRY_SOURCES, INDICATORS
 
     with conn.cursor(row_factory=dict_row) as cursor:
-        query = """
-            select source, kind, key, observed_at, data, first_seen_at, last_seen_at
-            from quant_research.observations where source = any(%s) and kind = 'series'
-        """
-        parameters = [list(COUNTRY_SOURCES)]
-        if country:
-            query += " and key = any(%s)"
-            parameters[0].append("world-bank")
-            parameters.append([f"{country}:{indicator}" for indicator in INDICATORS])
-        records = cursor.execute(query, parameters)
+        if published:
+            records = cursor.execute("""
+                select source, kind, key, observed_at, data, first_seen_at, last_seen_at
+                from research_ops.web_country_series where key = any(%s)
+            """, ([f"{country}:{indicator}" for indicator in INDICATORS],))
+        elif country:
+            records = cursor.execute("""
+                select source, kind, key, observed_at, data, first_seen_at, last_seen_at
+                from quant_research.observations where source = any(%s) and kind = 'series' and key = any(%s)
+            """, ([*COUNTRY_SOURCES, "world-bank"], [f"{country}:{indicator}" for indicator in INDICATORS]))
+        else:
+            records = cursor.execute("""
+                select source, kind, key, observed_at, data, first_seen_at, last_seen_at
+                from quant_research.observations where source = any(%s) and kind = 'series'
+            """, (list(COUNTRY_SOURCES),))
         for row in records:
             yield {**row, "domain": "quantitative", "observed_at": row["observed_at"].isoformat(),
                    "first_seen_at": row["first_seen_at"].isoformat(), "last_seen_at": row["last_seen_at"].isoformat()}
@@ -287,7 +296,8 @@ def briefing_payload(country: str | None = None, *, private: bool = False) -> di
         with connection(read_only=not private) as conn:
             conn.execute("set transaction read only")
             conn.execute("set local statement_timeout = '8s'")
-            return {"country": country_report(report_country_rows(conn, country), datetime.now(timezone.utc), country_code=country)}
+            return {"country": country_report(report_country_rows(conn, country, published=not private),
+                                              datetime.now(timezone.utc), country_code=country)}
     except Exception:
         return {"country": {"status": "unavailable", "countries": []}}
 
