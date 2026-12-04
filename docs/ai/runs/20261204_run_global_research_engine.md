@@ -22,4 +22,12 @@ The review used the December lead report, the ingestion, context, model, persist
 
 ## Known limits
 
-The current source register covers specified directories and feeds. Comprehensive historical exchange prices, foreign statement histories, public-record portfolio reconstruction and some commercial feeds require more work or source rights. Provider directory memberships overlap. House indexing is filing metadata. SEC access requires the operator's identifying contact and can be refused by the provider. A quote stream can only subscribe after a real Polymarket outcome ID has been collected. Early tests from the device timed out on Gamma and CLOB. The baseline does not publish accuracy scores until enough real pre-settlement quotes exist.
+The current source register covers specified directories and feeds. Comprehensive historical exchange prices, foreign statement histories, public-record portfolio reconstruction and some commercial feeds require more work or source rights. Provider directory memberships overlap. House indexing is filing metadata. SEC access requires the operator's identifying contact and can be refused by the provider. A quote stream can only subscribe after a real Polymarket outcome ID has been collected. Early tests from the device timed out on Gamma and CLOB. The GitHub runner subsequently verified public Polymarket discovery, historical prices and a market-stream message. The baseline does not publish accuracy scores until enough real pre-settlement quotes exist.
+
+## Release readback
+
+- The cloud refresh verified fresh Polymarket and Kalshi observations and recorded Polymarket history. The supplied Supabase target served the local dashboard. [Ingestion run](https://github.com/mcharniuk1-spec/polymarket/actions/runs/47342236536)
+- The public probe reached current Gamma data, historical prices and the market WebSocket using an active outcome. [Public probe](https://github.com/mcharniuk1-spec/polymarket/actions/runs/47342617847)
+- The issuer fallback persisted seven audited annual statements with filing provenance, including fiscal-year EPS and dated matching closes. The SEC endpoints returned HTTP 403 even with the public project issue tracker as contact, so automatic SEC filings and Form 4 ingestion remain degraded. [Filing verification run](https://github.com/mcharniuk1-spec/polymarket/actions/runs/47342242123)
+- Expanded backfill stored 90,000 FRED observations and 90,000 World Bank observations in their source transactions. Counts are batch rows and can include rows already present from smaller runs.
+- The dashboard remains locally reachable with the remote dataset. The existing Vercel project was paused during release verification.
