@@ -12,7 +12,12 @@ from .research_country import INDICATORS, _index_points
 
 
 COUNTRIES = ("UKR", "POL", "ROU", "MDA", "CZE", "DEU", "GBR", "USA", "CAN", "CHN", "JPN", "IND", "BRA", "ZAF", "AUS", "EMU")
-METRICS = (("NY.GDP.MKTP.KD.ZG", "annual"), ("FP.CPI.TOTL.ZG", "annual"), ("POLICY.RATE", "monthly"))
+METRICS = (
+    ("NY.GDP.MKTP.KD.ZG", "annual"), ("FP.CPI.TOTL.ZG", "annual"), ("POLICY.RATE", "monthly"),
+    ("NV.AGR.TOTL.KD.ZG", "annual"), ("NV.IND.TOTL.KD.ZG", "annual"),
+    ("NV.IND.MANF.KD.ZG", "annual"), ("NV.SRV.TOTL.KD.ZG", "annual"),
+    ("NBU.UAH.LOANS.NFC", "monthly"), ("NBU.UAH.DEPOSITS.NFC", "monthly"),
+)
 WINDOW = {"annual": 5, "monthly": 6}
 MINIMUM = {"annual": 12, "monthly": 24}
 MIN_HOLDOUT = {"annual": 4, "monthly": 6}
@@ -20,20 +25,20 @@ PERSISTENCE = "persistence"
 SHRINKAGE = "trailing_mean_shrinkage"
 
 
-def _scoped_rows(rows: Iterable[dict]):
+def _scoped_rows(rows: Iterable[dict], countries):
     indicators = {indicator for indicator, _ in METRICS}
     for row in rows:
         data = row.get("data")
-        if not isinstance(data, dict) or data.get("country") not in COUNTRIES:
+        if not isinstance(data, dict) or data.get("country") not in countries:
             continue
         indicator = data.get("indicator_id") or str(data.get("series_key") or row.get("key") or "").partition(":")[2]
         if indicator in indicators:
             yield row
 
 
-def _monthly_policy(series: dict, today: date) -> dict:
-    observed = dict(series.get(("POLICY.RATE", "monthly"), {}))
-    for stamp, point in series.get(("POLICY.RATE", "daily"), {}).items():
+def _completed_months(series: dict, indicator: str, today: date) -> dict:
+    observed = dict(series.get((indicator, "monthly"), {}))
+    for stamp, point in series.get((indicator, "daily"), {}).items():
         day = date.fromisoformat(stamp)
         if day.day == calendar.monthrange(day.year, day.month)[1]:
             observed[stamp] = {**point, "period": day.strftime("%Y-%m"), "time_precision": "month"}
@@ -105,18 +110,19 @@ def _evaluate(series: list[dict], frequency: str, *, stale: bool = False) -> dic
             "holdout_end": series[-1]["period"]}
 
 
-def macro_forecasts(country_rows: Iterable[dict], as_of: datetime | date) -> dict:
+def macro_forecasts(country_rows: Iterable[dict], as_of: datetime | date, *, focus=()) -> dict:
     """Select on earlier origins, evaluate on later origins, and report a one-period forecast."""
     today = as_of.date() if isinstance(as_of, datetime) else as_of
-    indexed, countries = _index_points(_scoped_rows(country_rows), today)
+    codes = tuple(dict.fromkeys((*COUNTRIES, *focus)))
+    indexed, countries = _index_points(_scoped_rows(country_rows, set(codes)), today)
     results = []
-    for code in COUNTRIES:
+    for code in codes:
         if code not in indexed:
             continue
         values = indexed[code]
         for indicator, frequency in METRICS:
             if frequency == "monthly":
-                observations = _monthly_policy(values, today)
+                observations = _completed_months(values, indicator, today)
             else:
                 observations = {stamp: point for stamp, point in values.get((indicator, frequency), {}).items()
                                 if int(point["period"]) < today.year}

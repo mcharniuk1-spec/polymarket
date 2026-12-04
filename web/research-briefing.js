@@ -2,7 +2,7 @@
 
 const briefing = {
   snapshot: null, pending: false, fetchedAt: 0,
-  country: "", countryTrend: "", countryWindow: "all", countryProfiles: new Map(), countryRequests: new Map(), peer: "", macroCountry: null, company: "", companyTrend: "", companyPeriod: "", topic: "",
+  country: "", countryTrend: "", countryWindow: "all", countryProfiles: new Map(), countryRequests: new Map(), peer: "", macroCountry: null, company: "", companyTrend: "", companyPeriod: "", topic: "", historyDomain: "quantitative",
 };
 
 const briefingViews = {
@@ -123,12 +123,16 @@ function renderCountryTrend(indicator) {
   const title = indicator?.label || "Country trend";
   $("country-trend-heading").textContent = title;
   const format = (value) => indicatorValue(value, indicator?.unit);
+  const first = points[0];
+  const last = points.at(-1);
+  const change = points.length > 1 ? last.value - first.value : null;
   renderChart("country-trend", {
     points, title, format, caption: points.length ? pointsCaption(points, format) : "",
     empty: "Historical values for this indicator are unavailable.",
     stats: [[indicator?.latest?.period || "Latest", format(indicator?.latest?.value)],
       [indicator?.prior?.period || "Previous", format(indicator?.prior?.value)],
       ["Change", indicatorValue(indicator?.change, indicator?.change_unit, true)],
+      ...(number(change) ? [["Change in selected window", indicatorValue(change, indicator?.change_unit, true)]] : []),
       ...(indicator?.prior_different ? [["Prior distinct level · " + indicator.prior_different.period, format(indicator.prior_different.value)]] : [])],
   });
 }
@@ -145,7 +149,18 @@ function renderCountryIndicators(country) {
       sample(row.history_count ?? readArray(row.history).length),
       briefingLink(row.latest?.publisher || row.latest?.source || "Source", row.latest?.url),
     ];
-  }), { empty: "No indicators were found for this country.", max: 18 });
+  }), { empty: "No indicators were found for this country.", max: 80 });
+}
+
+function renderPoliticalTimeline(country) {
+  const rows = readArray(briefing.snapshot?.political_events).filter((row) => row.country === country.code)
+    .sort((a, b) => String(b.date_end).localeCompare(String(a.date_end)));
+  renderTable("country-politics", ["Date", "Event", "Person", "Role", "Evidence"], rows.map((row) => [
+    row.time_precision === "year" ? String(row.date_start).slice(0, 4)
+      : row.time_precision === "month" ? String(row.date_start).slice(0, 7) : reportDate(row.date_start),
+    row.title || labelOf(row.operation), row.person, labelOf(row.role || ""),
+    briefingLink(row.verification === "official_record" ? "Official record" : "Structured secondary source", row.url),
+  ]), { empty: "No published political records for this country.", max: 100 });
 }
 
 function renderCountryRisk(country, report) {
@@ -255,6 +270,7 @@ function renderCountryProfile(report, country) {
   renderCountryPeers(options[Number(briefing.peer)], country);
   renderCountryIndicators(country);
   renderCountryRisk(country, report);
+  renderPoliticalTimeline(country);
 }
 
 async function fetchCountryProfile(code) {
@@ -272,12 +288,12 @@ async function loadCountryProfile(report, option) {
   if (!option) return;
   const local = readArray(report.countries).find((row) => row.code === option.code);
   const cached = briefing.countryProfiles.get(option.code);
-  if (local || cached) {
-    renderCountryProfile(report, local || cached);
+  if (cached) {
+    renderCountryProfile(report, cached);
     return;
   }
-  renderCountryProfile(report, { name: option.name });
-  showEmpty("country-highlights", "Loading " + (option.name || option.code) + "…");
+  renderCountryProfile(report, local || { name: option.name, code: option.code });
+  if (!local) showEmpty("country-highlights", "Loading " + (option.name || option.code) + "…");
   if (!briefing.countryRequests.has(option.code)) {
     const pending = fetchCountryProfile(option.code).finally(() => briefing.countryRequests.delete(option.code));
     briefing.countryRequests.set(option.code, pending);
@@ -286,7 +302,7 @@ async function loadCountryProfile(report, option) {
     const profile = await briefing.countryRequests.get(option.code);
     if (briefing.country === option.code) renderCountryProfile(report, profile);
   } catch {
-    if (briefing.country === option.code) showEmpty("country-highlights", "The selected country profile is temporarily unavailable.");
+    if (!local && briefing.country === option.code) showEmpty("country-highlights", "The selected country profile is temporarily unavailable.");
   }
 }
 
@@ -642,9 +658,60 @@ function renderPaperStrategy(paper) {
   ]), { empty: "No threshold diagnostics were recorded." });
 }
 
+function renderHistoricalCoverage(history, economies) {
+  const rows = readArray(history?.sources);
+  $("history-report-method").textContent = history?.method || "";
+  const options = Object.keys(briefingViews).map((key) => ({ key, name: labelOf(key) }));
+  const frequency = (value) => ({ "60s": "1 minute", "300s": "5 minutes", "1800s": "30 minutes",
+    "3600s": "Hourly", "10800s": "3 hours", "43200s": "12 hours", "86400s": "Daily" }[value]
+      || (value ? labelOf(value) : "—"));
+  const draw = (domain) => {
+    briefing.historyDomain = domain;
+    renderTable("history-sources", ["Source", "Record type", "Frequency", "Storage", "Rows", "Entities", "First", "Last"],
+      rows.filter((row) => row.domain === domain).map((row) => [
+        row.source, labelOf(row.kind), frequency(row.frequency),
+        row.location || "—",
+        sample(row.observations), sample(row.entities), reportDate(row.first), reportDate(row.last),
+      ]), { empty: "No retained observations are published for this chapter.", max: 210 });
+  };
+  selectControl("history-domain", "Historical coverage chapter", options, briefing.historyDomain, draw);
+  draw(briefing.historyDomain);
+  $("history-country-basis").textContent = economies?.year ? "Ranked by " + economies.year + " nominal GDP in current US dollars." : "";
+  renderTable("history-countries", ["Rank", "Economy", "Nominal GDP", "Indicators", "10 consecutive years", "Policy rate observations", "First", "Last"],
+    readArray(economies?.rows).map((row) => [
+      row.rank, row.name, indicatorValue(row.gdp, "USD"), sample(row.indicators), sample(row.annual_10_years),
+      sample(row.policy_rate_history), reportDate(row.first), reportDate(row.last),
+    ]), { empty: "An aligned GDP ranking is unavailable.", max: 30 });
+}
+
+function renderSectorProfits(raw) {
+  const rows = readArray(raw);
+  const selected = $("sector-profit-picker").querySelector("select")?.value;
+  const choices = rows.map((row) => ({ key: row.key, name: row.sector }));
+  const draw = (key) => {
+    const industry = rows.find((row) => row.key === key);
+    const points = cleanPoints(industry?.history);
+    const format = (value) => indicatorValue(value, "bn USD");
+    renderChart("sector-profit-chart", { points, title: industry?.sector || "US corporate profits",
+      format, caption: points.length ? pointsCaption(points, format) : "",
+      empty: "Quarterly sector profits are unavailable." });
+  };
+  const key = choices.find((row) => row.key === selected)?.key || choices[0]?.key;
+  selectControl("sector-profit-picker", "US profit industry", choices, key, draw);
+  draw(key);
+  renderTable("sector-profit-table", ["Industry", "Latest quarter", "Annualized profits", "Year-over-year change", "Quarters", "Source"],
+    rows.map((row) => [row.sector, reportDate(row.latest?.date), indicatorValue(row.latest?.value, "bn USD"),
+      indicatorValue(row.change_yoy, "bn USD", true), sample(row.observations), briefingLink("BEA via FRED", row.url)]),
+    { empty: "No officially reported industry profits were retained.", max: 30 });
+}
+
 function renderBriefing(snapshot) {
+  if (briefing.snapshot?.generated_at !== snapshot.generated_at) briefing.countryProfiles.clear();
+  briefing.snapshot = snapshot;
   renderBriefCards(snapshot.daily);
   renderCountryReport(snapshot.country);
+  renderHistoricalCoverage(snapshot.history, snapshot.country?.major_economies);
+  renderSectorProfits(snapshot.sector_profit_history);
   renderMacroForecast(snapshot.macro_forecasts);
   renderCompanyReport(snapshot.company);
   renderStrategyReport(snapshot.strategy);
@@ -670,7 +737,6 @@ async function refreshBriefing(force) {
     const payload = await response.json();
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Unexpected briefing response");
     renderBriefing(payload);
-    briefing.snapshot = payload;
     briefing.fetchedAt = Date.now();
   } catch {
     if (!briefing.snapshot) renderBriefing({});

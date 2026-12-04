@@ -99,4 +99,23 @@ The company view uses dated public consolidated statements. It displays quarterl
 
 The strategy compares venue prices, logit calibration and category shrinkage. Model and fee-adjusted threshold selection end before the final test. An archive can validate a probability without proving an executable quote, so simulation metrics are withheld when historical timing or edge is insufficient. The watchlist screens actual open quotes, spreads, close dates and linked evidence.
 
+### Historical coverage
+
+The [historical coverage report](https://polymarket-research-dashboard.vercel.app/research/reports#history-report) gives the observed time span, record count, distinct series or entities, frequency and storage location for each source. It ranks the 30 largest economies using GDP from the same reference year and counts how many indicators have ten consecutive annual observations. The country picker opens the available annual observations, monthly and daily series summaries, and source-qualified political timelines.
+
+- World Bank data includes sector value added and growth, commercial banking, governance and socioeconomic indicators. Governance scores summarize measured perceptions. Political timelines combine structured terms of office with dated official records. Event tags preserve source and date precision.
+- Official TWSE and BSE cash reports provide historical session prices in native currency. Both collectors accept a bounded end date through `RESEARCH_LISTING_HISTORY_END=YYYY-MM-DD`. Exchange data stays in the compressed local archive pending provider terms review.
+- The World Bank Pink Sheet adds annual and monthly commodity prices and index history. PostgreSQL receives the public index series. The local archive retains the available prices, units, workbook revision dates and publication links.
+- The U.S. BEA corporate-profit report uses quarterly industry estimates with inventory valuation adjustment, distributed by FRED. Its industrial breakdown is separate from listed-company filings and from World Bank sector value added.
+- Venue history retains actual price buckets, provider limits and qualifying settlement timestamps. The live Polymarket chart groups observed quotes by UTC minute while the tab is open. The archived bucket width depends on the venue and the age of the quote.
+
+```sh
+python -m sports_edge.research refresh --source world-bank-country --country UKR \
+  --lookback-days 25000 --limit 12000 --archive-only --archive /path/to/recorded-history
+python -m sports_edge.research catalog-archive /path/to/recorded-history
+python -m sports_edge.research publish
+```
+
+The archive catalog publishes only counts and date ranges. Programmatic filings coverage depends on the available regulator or issuer source and its access terms. Historical price and filing completeness is measured separately for each provider.
+
 The [reports workflow](.github/workflows/research-reports.yml) refreshes central-bank and banking data on weekdays, World Bank and curated company metrics on Mondays, and the internal US price watchlist after regular weekday trading sessions. Its manual OpenAI probe checks the project model using the encrypted Actions secret. Public API responses omit raw keys and private US bar series. When served on loopback, the owner's company reports can use stored internal GetMarketHistory bars. The raw series stays in the internal PostgreSQL schema and the optional compressed local archive. [Provider data license](https://getmarkethistory.com/docs/terms)

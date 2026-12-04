@@ -95,9 +95,21 @@ class CountryEvidenceTests(unittest.TestCase):
         results = country.country_report(rows, date(2026, 12, 4), country_code="jpn")
         [metric] = results["countries"][0]["indicators"]
         self.assertEqual(metric["history_count"], 66)
-        self.assertEqual(len(metric["history"]), 48)
+        self.assertEqual(len(metric["history"]), 66)
         self.assertEqual([metric["history"][i]["period"] for i in [0, -2, -1]], ["1960", "2024", "2025"])
         self.assertEqual(country.country_report(rows, date(2026, 12, 4), country_code="NONE")["status"], "no_data")
+
+    def test_major_economies_rank_with_one_reference_year(self):
+        codes = [f"A{chr(65 + index // 26)}{chr(65 + index % 26)}" for index in range(31)]
+        gdp = "NY.GDP.MKTP.CD"
+        records = [row(code, gdp, f"{year}-12-31", index + 1) for index, code in enumerate(codes)
+                   for year in range(2016, 2026)]
+        records.extend([row("ZZZ", gdp, "2024-12-31", 1_000), row("EMU", gdp, "2025-12-31", 1_000)])
+        report = country.country_report(records, date(2026, 12, 4))
+        economies = report["major_economies"]
+        self.assertEqual((economies["year"], len(economies["rows"])), (2025, 30))
+        self.assertEqual([item["code"] for item in economies["rows"]], list(reversed(codes[1:])))
+        self.assertTrue(all(item["annual_10_years"] == 1 for item in economies["rows"]))
 
     @patch.object(sources, "_get")
     @patch.object(sources, "_json")

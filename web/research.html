@@ -146,6 +146,7 @@
             <div class="panel-head"><div><h2 id="live-odds-title">Live Polymarket quotes</h2><p>Order-book midpoint, spread and last trade for active outcomes</p></div><div id="stream-method"></div></div>
             <p id="quote-status" class="caption" role="status">Waiting for active outcomes.</p>
             <div id="live-odds"></div>
+            <div id="live-minute-chart"></div>
           </section>
           <section class="panel" aria-labelledby="forecast-title">
             <div class="panel-head"><div><h2 id="forecast-title">Prediction forecasts</h2><p>Venue quotes, qualified model estimates and source evidence</p></div></div>
@@ -190,6 +191,7 @@
             <a href="#macro-forecast-report">Macroeconomic forecasts</a>
             <a href="#company-report">Companies and AI</a>
             <a href="#strategy-report">Prediction strategy</a>
+            <a href="#history-report">Historical coverage</a>
           </nav>
 
           <section id="country-report" class="panel report-area" aria-labelledby="country-report-title">
@@ -201,7 +203,17 @@
               <div><h3>Peer comparison</h3><div class="controls" id="country-peer-picker"></div><div id="country-peers"></div></div>
             </div>
             <details class="evidence-note"><summary>Indicators and sources</summary><div id="country-indicators"></div></details>
+            <details class="evidence-note"><summary>Political timeline and sources</summary><div id="country-politics"></div></details>
             <div id="country-limitations"></div>
+          </section>
+          <section id="history-report" class="panel report-area" aria-labelledby="history-report-title">
+            <div class="panel-head"><div><h2 id="history-report-title">Historical coverage</h2><p id="history-report-method"></p></div><div class="controls" id="history-domain"></div></div>
+            <div id="history-sources"></div>
+            <details class="evidence-note"><summary>Coverage for the 30 largest economies in the retained GDP data</summary><p class="caption" id="history-country-basis"></p><div id="history-countries"></div></details>
+            <details class="evidence-note"><summary>US corporate profits by industry</summary>
+              <p class="caption">Quarterly BEA estimates with inventory valuation adjustment, in billions of US dollars at annual rates.</p>
+              <div class="controls" id="sector-profit-picker"></div><div id="sector-profit-chart"></div><div id="sector-profit-table"></div>
+            </details>
           </section>
 
           <section id="macro-forecast-report" class="panel report-area" aria-labelledby="macro-forecast-title">

@@ -166,7 +166,7 @@ def build_briefing(rows, country_rows, snapshot, as_of):
     }
     country_history = [*country_rows, *(row for row in rows if row["source"] == "world-bank")]
     countries = country_report(country_history, as_of)
-    forecasts = macro_forecasts(country_history, as_of)
+    forecasts = macro_forecasts(country_history, as_of, focus=(row["code"] for row in countries["major_economies"]["rows"]))
     companies = company_report(rows, as_of, news)
     strategy = strategy_report(rows, as_of, snapshot.get("learning"))
     insights = [*_credit_insights(country_rows, companies), *daily["quantitative"], *daily["prediction"], *daily["news"]]

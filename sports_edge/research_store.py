@@ -236,6 +236,79 @@ def report_country_rows(conn: Any, country: str | None = None, *, published: boo
                    "first_seen_at": row["first_seen_at"].isoformat(), "last_seen_at": row["last_seen_at"].isoformat()}
 
 
+def history_coverage(conn: Any, as_of: datetime) -> dict:
+    """Measure retained records independently of the most recent refresh."""
+    from psycopg import sql
+    from psycopg.rows import dict_row
+
+    kinds = ("series", "instrument", "bar", "fundamentals", "disclosure", "political_event",
+             "odds", "resolution", "training_example", "history_coverage", "article")
+    coverage = []
+    with conn.cursor(row_factory=dict_row) as cursor:
+        for domain, schema in SCHEMAS.items():
+            query = sql.SQL("""
+                select source, kind, coalesce(data->>'frequency',
+                       case when kind = 'odds' and jsonb_typeof(data->'resolution_seconds') = 'number'
+                            then (data->>'resolution_seconds') || 's' end, '') as frequency, count(*) as observations,
+                       count(distinct case when kind = 'fundamentals' then coalesce(data->>'symbol', key)
+                                     when kind = 'political_event' then coalesce(data->>'country', key)
+                                     when kind in ('odds','history_coverage') then coalesce(data->>'market_key',key)
+                                     else key end) as entities,
+                       to_char(min(observed_at) at time zone 'UTC', 'YYYY-MM-DD') as first,
+                       to_char(max(observed_at) at time zone 'UTC', 'YYYY-MM-DD') as last
+                from {} where kind = any(%s) group by source, kind, frequency
+                order by kind, source, frequency
+            """).format(sql.Identifier(schema, "observations"))
+            coverage.extend({**row, "domain": domain, "location": "PostgreSQL"} for row in cursor.execute(query, (list(kinds),)))
+            local = sql.SQL("""
+                select distinct on (key) data from {} where source = 'local-archive-inventory'
+                and kind = 'archive_coverage' order by key, observed_at desc
+            """).format(sql.Identifier(schema, "observations"))
+            coverage.extend({**row["data"], "domain": domain} for row in cursor.execute(local))
+    return {"as_of": as_of.isoformat(), "sources": coverage,
+            "method": "Counts group retained records by source, type, frequency and storage location. Dates show the retained span. Listing snapshots and price histories have separate counts."}
+
+
+def published_political_events(conn: Any, limit: int = 1_500) -> list:
+    """Keep official and explicitly qualified historical events in the published snapshot."""
+    from psycopg.rows import dict_row
+
+    with conn.cursor(row_factory=dict_row) as cursor:
+        records = cursor.execute("""
+            select data from (
+                select data, observed_at, key, row_number() over (partition by data->>'country'
+                    order by (data->>'verification' = 'official_record') desc, observed_at desc, key) as per_country
+                from quant_research.observations where source = 'political-history' and kind = 'political_event'
+            ) ranked where per_country <= 100 order by per_country, observed_at desc, key limit %s
+        """, (limit,))
+        allowed = ("country", "operation", "role", "person", "title", "url", "reference_urls", "provider",
+                   "verification", "date_start", "date_end", "date_basis", "time_precision")
+        return [{key: row["data"][key] for key in allowed if key in row["data"]} for row in records]
+
+
+def sector_profit_history(conn: Any) -> list[dict]:
+    from .research_country import _chart
+
+    series = {}
+    rows = conn.execute("""
+        select key, observed_at::date, data->>'sector', data->>'url', (data->>'value')::double precision
+        from quant_research.observations where source = 'bea-sector-profits' and kind = 'series'
+        order by key, observed_at
+    """)
+    for key, stamp, sector, url, value in rows:
+        entry = series.setdefault(key, {"key": key, "sector": sector, "url": url, "history": []})
+        entry["history"].append({"date": stamp.isoformat(), "value": value})
+    for entry in series.values():
+        points = entry["history"]
+        newest = points[-1]
+        prior_year = next((point for point in reversed(points[:-1])
+                           if point["date"] == f"{int(newest['date'][:4]) - 1}{newest['date'][4:]}"), None)
+        entry.update(latest=newest, first=points[0]["date"], observations=len(points),
+                     change_yoy=newest["value"] - prior_year["value"] if prior_year else None,
+                     history=_chart(points, 100))
+    return sorted(series.values(), key=lambda row: row["sector"])
+
+
 def dashboard_payload(section: str | None = None, *, summary: bool = False) -> dict:
     if not (os.environ.get("RESEARCH_READ_DATABASE_URL") or os.environ.get("RESEARCH_DATABASE_URL")):
         return {} if section is not None else empty_dashboard("unconfigured", "The research database connection is unconfigured.")

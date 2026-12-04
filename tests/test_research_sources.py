@@ -39,6 +39,22 @@ class ResearchSourceTests(TestCase):
         self.assertEqual(rows[0]["data"]["summary"], "Bank release")
         self.assertEqual(rows[0]["observed_at"], "2026-12-04T10:00:00+00:00")
 
+    @patch.object(sources, "_get")
+    def test_publisher_index_fallback_keeps_source_identity_and_qualifies_time(self, get):
+        get.side_effect = [sources.SourceError("Upstream HTTP 403"), b"""<rss><channel>
+          <item><title>Bank release</title><link>https://news.google.com/rss/articles/one</link>
+          <description>Unused excerpt</description><source url="https://www.cbc.ca">CBC</source>
+          <pubDate>Fri, 04 Dec 2026 10:00:00 GMT</pubDate></item>
+          <item><title>Wrong publisher</title><link>https://news.google.com/rss/articles/two</link>
+          <source url="https://notcbc.ca">Different publisher</source>
+          <pubDate>Fri, 04 Dec 2026 11:00:00 GMT</pubDate></item></channel></rss>"""]
+        row, = sources.collect("news-cbc", limit=10, lookback_days=1)
+        self.assertEqual(row["data"]["publisher"], "CBC")
+        self.assertEqual(row["data"]["summary"], "")
+        self.assertEqual(row["data"]["time_basis"], "secondary_index")
+        self.assertIs(row["data"]["published_at_verified"], False)
+        self.assertIn("site%3Acbc.ca", get.call_args.args[0])
+
     @patch.object(sources, "_json")
     def test_cursor_walk_uses_correct_query_and_detects_cycles(self, fetch):
         fetch.side_effect = [

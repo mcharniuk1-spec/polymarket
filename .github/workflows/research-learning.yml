@@ -42,7 +42,7 @@ jobs:
         run: |
           collect() {
             local output status=0
-            output=$(python -m sports_edge.research refresh "$@") || status=$?
+            output=$(python -m sports_edge.research refresh --no-publish "$@") || status=$?
             printf '%s\n' "$output"
             if [[ "$status" == 2 && -z "$output" ]]; then
               echo '::warning::Collection paused at the database size limit.'
@@ -54,6 +54,7 @@ jobs:
           degraded=0
           collect --source kalshi-resolved --limit 1200 --lookback-days 7 || degraded=1
           collect --source kalshi-training-history --limit 350 --lookback-days 14 || degraded=1
+          collect --source kalshi-horizon-history --limit 250 --lookback-days 90 || degraded=1
           collect --source twse-equity-history --limit 130 --lookback-days 7 || degraded=1
           collect --source news-history-2026 --limit 180 --lookback-days 8 || degraded=1
           collect --source gdelt-2026-sample --limit 240 --lookback-days 3 || degraded=1

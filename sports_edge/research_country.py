@@ -33,7 +33,13 @@ BIS_METHOD = "https://data.bis.org/topics/CBPOL"
 MAX_UNPACKED = 16 * 1024 * 1024
 PRIORITY_PEERS = ("POL", "ROU", "MDA", "SVK", "HUN", "CZE", "BGR", "GEO", "LTU", "LVA", "EST")
 GLOBAL_PEERS = ("USA", "CAN", "GBR", "DEU", "FRA", "EMU", "CHN", "JPN", "IND", "THA", "BRA", "ZAF", "AUS", "NZL")
-PROFILE_LIMIT = 26
+# Broad collection cohort. The dashboard calculates the 30 largest from retained aligned GDP values.
+PRIORITY_HISTORY = ("UKR", "USA", "CHN", "DEU", "JPN", "IND", "GBR", "FRA", "ITA", "CAN",
+                    "BRA", "RUS", "KOR", "AUS", "ESP", "MEX", "IDN", "TUR", "NLD", "SAU",
+                    "CHE", "POL", "TWN", "BEL", "ARG", "SWE", "IRL", "ISR", "SGP", "ARE",
+                    "AUT", "NOR", "THA", "DNK", "PHL", "VNM", "MYS", "ZAF", "ROU", "CZE",
+                    "EGY", "COL", "CHL", "PAK", "BGD", "IRN")
+PROFILE_LIMIT = 8
 HISTORY_LIMIT = 24
 HISTORY_LIMIT_UKRAINE = 48
 
@@ -75,6 +81,17 @@ INDICATORS = {
     "SL.UEM.TOTL.ZS": ("Unemployment", "People and health", "% labor force", "labor_market", "Modeled ILO unemployment as a share of the labor force."),
     "GC.DOD.TOTL.GD.ZS": ("Central government debt", "Economy", "% GDP", "central_government_debt", "Central government debt as a share of GDP. Coverage may differ from general government debt."),
     "BN.KLT.DINV.CD": ("Foreign direct investment, net", "Capital flows", "current USD", "balance_of_payments", "Net direct investment on the balance of payments using the provider sign convention."),
+    "NV.AGR.TOTL.KD.ZG": ("Agriculture value-added growth", "Business", "%", "sector_real_growth", "Annual real growth of agriculture, forestry and fishing value added."),
+    "NV.IND.TOTL.KD.ZG": ("Industry value-added growth", "Business", "%", "sector_real_growth", "Annual real growth of industry value added, including construction."),
+    "NV.IND.MANF.KD.ZG": ("Manufacturing value-added growth", "Business", "%", "sector_real_growth", "Annual real growth of manufacturing value added."),
+    "NV.IND.MANF.ZS": ("Manufacturing value added", "Business", "% GDP", "sector_value_added", "Manufacturing value added as a share of GDP. Value added measures production."),
+    "NV.SRV.TOTL.KD.ZG": ("Services value-added growth", "Business", "%", "sector_real_growth", "Annual real growth of services value added."),
+    "GOV_WGI_PV_EST": ("Political stability", "Governance", "standardized estimate", "governance_perceptions", "Composite perceptions of political stability and security from unconstitutional or violent changes."),
+    "GOV_WGI_GE_EST": ("Government effectiveness", "Governance", "standardized estimate", "governance_perceptions", "Composite perceptions of public services, civil service and policy implementation."),
+    "GOV_WGI_RL_EST": ("Rule of law", "Governance", "standardized estimate", "governance_perceptions", "Composite perceptions of contract enforcement, property rights, policing and courts."),
+    "GOV_WGI_CC_EST": ("Control of corruption", "Governance", "standardized estimate", "governance_perceptions", "Composite perceptions of use of public power for private gain."),
+    "GOV_WGI_RQ_EST": ("Regulatory quality", "Governance", "standardized estimate", "governance_perceptions", "Composite perceptions of the government's ability to formulate and implement sound regulation."),
+    "GOV_WGI_VA_EST": ("Voice and accountability", "Governance", "standardized estimate", "governance_perceptions", "Composite perceptions of participation, freedom of expression and media."),
     "POLICY.RATE": ("Central bank policy rate", "Banking", "% p.a.", "central_bank_policy", "Policy rate for the central bank's main monetary instrument. The BIS uses a target-band midpoint where appropriate."),
     "NBU.UAH.LOANS.NFC": ("New UAH corporate loans", "Banking", "% p.a.", "commercial_lending", "NBU monthly average rate on new hryvnia loans to resident nonfinancial corporations, including overdrafts."),
     "NBU.UAH.DEPOSITS.NFC": ("New UAH corporate deposits", "Banking", "% p.a.", "commercial_deposit", "NBU monthly average rate on new deposits in hryvnia from resident nonfinancial corporations, all published maturities."),
@@ -133,10 +150,11 @@ def _world_bank_indicator(code: str, cutoff: date, today: date) -> dict[str, lis
                 continue
             if day < cutoff and points:
                 break
+            publisher = "World Bank, Worldwide Governance Indicators" if code.startswith("GOV_WGI_") else "World Bank, World Development Indicators"
             points.append(_seed(country, row["Country Name"], country_metadata["Region"].strip(), country_metadata["IncomeGroup"].strip() or None,
                                 code, WDI_SOURCE, value, day, str(year), "annual", f"https://data.worldbank.org/indicator/{code}?locations={country}",
                                 release, time_precision="year", time_basis="reference_period", outside_requested_window=day < cutoff,
-                                publisher="World Bank, World Development Indicators"))
+                                publisher=publisher))
             # Keep one older latest observation for sparse series, with an explicit stale-window flag.
             if day < cutoff:
                 break
@@ -180,11 +198,16 @@ def _fair_world_bank(indicators: tuple[str, ...], panel: dict[str, dict[str, lis
     yield from islice(sources._interleave(cells[key] for key in (*rest, *ukraine)), limit)
 
 
-def _collect_world_bank(limit: int, cutoff: date, today: date):
+def _collect_world_bank(limit: int, cutoff: date, today: date, *, countries=(), indicators=()):
+    codes = tuple(indicators) or WDI_CODES
+    requested = set(countries)
+    if set(codes).difference(WDI_CODES):
+        raise ValueError("Unsupported World Bank indicator")
     with ThreadPoolExecutor(max_workers=4) as pool:
-        downloads = pool.map(lambda code: _world_bank_indicator(code, cutoff, today), WDI_CODES)
-        panel = dict(zip(WDI_CODES, downloads))
-    yield from _fair_world_bank(WDI_CODES, panel, limit)
+        downloads = pool.map(lambda code: _world_bank_indicator(code, cutoff, today), codes)
+        panel = {code: {country: points for country, points in records.items() if not requested or country in requested}
+                 for code, records in zip(codes, downloads)}
+    yield from _fair_world_bank(codes, panel, limit)
 
 
 def _collect_nbu_policy(limit: int, cutoff: date, today: date):
@@ -307,7 +330,7 @@ def _collect_bis_policy(limit: int, cutoff: date, today: date):
     yield from islice(sources._interleave(ordered), limit)
 
 
-def collect_country(source: str, *, limit: int, lookback_days: int):
+def collect_country(source: str, *, limit: int, lookback_days: int, countries=(), indicators=()):
     """Collect an official country source under explicit observation and date limits."""
     adapters = {WDI_SOURCE: _collect_world_bank, NBU_POLICY: _collect_nbu_policy,
                 NBU_BANKS: _collect_nbu_banks, BIS_SOURCE: _collect_bis_policy}
@@ -315,6 +338,11 @@ def collect_country(source: str, *, limit: int, lookback_days: int):
         raise ValueError("unsupported country source or collection limits")
     today = sources._now().date()
     cutoff = today - timedelta(days=lookback_days - 1)
+    if source == WDI_SOURCE:
+        yield from _collect_world_bank(limit, cutoff, today, countries=countries, indicators=indicators)
+        return
+    if countries or indicators:
+        raise ValueError("Country and indicator filters require the World Bank archive")
     yield from adapters[source](limit, cutoff, today)
 
 
@@ -471,6 +499,31 @@ def _risk_profile(code: str, series: dict) -> dict:
     return {"credit": credit} if credit else {}
 
 
+def major_economies(indexed, metadata, today: date) -> dict:
+    gdp = ("NY.GDP.MKTP.CD", "annual")
+    for year in range(today.year - 1, today.year - 4, -1):
+        stamp = f"{year}-12-31"
+        ranked = [(series[gdp][stamp]["value"], code) for code, series in indexed.items()
+                  if code != "EMU" and stamp in series.get(gdp, {}) and series[gdp][stamp]["value"] > 0]
+        if len(ranked) >= 30:
+            break
+    else:
+        return {"year": None, "rows": []}
+    result = []
+    for rank, (value, code) in enumerate(sorted(ranked, key=lambda row: (-row[0], row[1]))[:30], start=1):
+        series = indexed[code]
+        annual = {indicator: points for (indicator, frequency), points in series.items() if frequency == "annual"}
+        dated = [point for points in series.values() for point in points]
+        result.append({"rank": rank, "code": code, "name": metadata[code].get("name") or code, "gdp": value,
+                       "indicators": len({indicator for indicator, _ in series}),
+                       "annual_10_years": sum(all(f"{period}-12-31" in points for period in range(year - 9, year + 1))
+                                              for points in annual.values()),
+                       "first": min(dated), "last": max(dated),
+                       "policy_rate_history": sum(len(points) for (indicator, _), points in series.items()
+                                                  if indicator == "POLICY.RATE")})
+    return {"year": year, "rows": result}
+
+
 def country_report(rows, as_of: datetime | date, *, country_code: str | None = None) -> dict:
     """Build country profiles with a bounded dashboard view and aligned Ukrainian comparators."""
     today = as_of.date() if isinstance(as_of, datetime) else as_of
@@ -487,7 +540,8 @@ def country_report(rows, as_of: datetime | date, *, country_code: str | None = N
             continue
         metric_series = indexed[code]
         limit = HISTORY_LIMIT_UKRAINE if code == "UKR" or country_code else HISTORY_LIMIT
-        indicators = [_indicator_profile(indicator, frequency, metric_series[indicator, frequency], limit)
+        indicators = [_indicator_profile(indicator, frequency, metric_series[indicator, frequency],
+                                         82 if country_code and frequency == "annual" else limit)
                       for indicator in INDICATORS for frequency in ("annual", "monthly", "daily")
                       if (indicator, frequency) in metric_series]
         profiles.append({**geographic, "indicators": indicators, "risk": _risk_profile(code, metric_series)})
@@ -497,6 +551,7 @@ def country_report(rows, as_of: datetime | date, *, country_code: str | None = N
                _cohort(indexed, "global-benchmarks", "Global benchmarks", GLOBAL_PEERS, today)]
     return {"status": "ready" if profiles else "no_data", "as_of": today.isoformat(), "countries": profiles,
             "country_index": index, "cohorts": cohorts,
+            "major_economies": major_economies(indexed, place_metadata, today),
             "indicators": [{"id": indicator, "label": data[0], "group": data[1], "unit": data[2], "basis": data[3],
                             "definition": data[4]} for indicator, data in INDICATORS.items()],
             "coverage": {"countries": len(countries) - int("EMU" in countries), "currency_areas": int("EMU" in countries),

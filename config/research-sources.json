@@ -57,6 +57,27 @@
     "VIXCLS": ["CBOE Volatility Index", "North America", "Benchmarks", "index", "daily"],
     "NIKKEI225": ["Nikkei 225 Index", "Asia", "Benchmarks", "index", "daily"]
   },
+  "bea-sector-profits": {
+    "A392RC1Q027SBEA": ["US corporate profits · Financials","North America","Financials","billions USD, annualized","quarterly"],
+    "A399RC1Q027SBEA": ["US corporate profits · Nonfinancial","North America","Nonfinancial","billions USD, annualized","quarterly"],
+    "N419RC1Q027SBEA": ["US corporate profits · Utilities","North America","Utilities","billions USD, annualized","quarterly"],
+    "N400RC1Q027SBEA": ["US corporate profits · Manufacturing","North America","Manufacturing","billions USD, annualized","quarterly"],
+    "N406RC1Q027SBEA": ["US corporate profits · Durable goods","North America","Durable goods","billions USD, annualized","quarterly"],
+    "N408RC1Q027SBEA": ["US corporate profits · Fabricated metals","North America","Fabricated metals","billions USD, annualized","quarterly"],
+    "N409RC1Q027SBEA": ["US corporate profits · Machinery","North America","Machinery","billions USD, annualized","quarterly"],
+    "N501RC1Q027SBEA": ["US corporate profits · Computer and electronic products","North America","Computer and electronic products","billions USD, annualized","quarterly"],
+    "N410RC1Q027SBEA": ["US corporate profits · Electrical equipment","North America","Electrical equipment","billions USD, annualized","quarterly"],
+    "N411RC1Q027SBEA": ["US corporate profits · Motor vehicles","North America","Motor vehicles","billions USD, annualized","quarterly"],
+    "N401RC1Q027SBEA": ["US corporate profits · Nondurable goods","North America","Nondurable goods","billions USD, annualized","quarterly"],
+    "N402RC1Q027SBEA": ["US corporate profits · Food, beverages and tobacco","North America","Food, beverages and tobacco","billions USD, annualized","quarterly"],
+    "N404RC1Q027SBEA": ["US corporate profits · Petroleum and coal","North America","Petroleum and coal","billions USD, annualized","quarterly"],
+    "N403RC1Q027SBEA": ["US corporate profits · Chemicals","North America","Chemicals","billions USD, annualized","quarterly"],
+    "N414RC1Q027SBEA": ["US corporate profits · Wholesale trade","North America","Wholesale trade","billions USD, annualized","quarterly"],
+    "N415RC1Q027SBEA": ["US corporate profits · Retail trade","North America","Retail trade","billions USD, annualized","quarterly"],
+    "N417RC1Q027SBEA": ["US corporate profits · Transportation and warehousing","North America","Transportation and warehousing","billions USD, annualized","quarterly"],
+    "N502RC1Q027SBEA": ["US corporate profits · Information","North America","Information","billions USD, annualized","quarterly"],
+    "N420RC1Q027SBEA": ["US corporate profits · Other nonfinancial","North America","Other nonfinancial","billions USD, annualized","quarterly"]
+  },
   "world_bank": {
     "NY.GDP.MKTP.CD": ["GDP", "Growth", "USD"],
     "NY.GDP.MKTP.KD.ZG": ["Real GDP growth", "Growth", "percent"],
@@ -70,6 +91,12 @@
     "NV.SRV.TOTL.ZS": ["Services value added", "Services", "percent of GDP"],
     "NV.AGR.TOTL.ZS": ["Agriculture value added", "Agriculture", "percent of GDP"],
     "SP.POP.TOTL": ["Population", "Demographics", "people"]
+  },
+  "feed_fallback_sites": {
+    "news-cbc": "cbc.ca",
+    "news-daily-maverick": "dailymaverick.co.za",
+    "news-infobae": "infobae.com",
+    "news-koreatimes": "koreatimes.co.kr"
   },
   "feeds": {
     "news-cbc": ["CBC Business", "https://www.cbc.ca/webfeed/rss/rss-business", "North America", "CA", "en"],

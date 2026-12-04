@@ -185,9 +185,22 @@ def _text_markup(value: str) -> str:
 
 def _rss(source: str, limit: int, lookback_days: int, now: datetime):
     publisher, endpoint, region, country, language = _config()["feeds"][source]
-    document = _xml(_get(endpoint))
-    if _local_name(document.tag) not in {"rss", "rdf", "feed"}:
-        raise SourceError("expected RSS, RDF or Atom feed")
+    fallback = _config().get("feed_fallback_sites", {}).get(source)
+    indexed = False
+    try:
+        document = _xml(_get(endpoint))
+        if _local_name(document.tag) not in {"rss", "rdf", "feed"}:
+            raise SourceError("expected RSS, RDF or Atom feed")
+    except SourceError:
+        if not fallback:
+            raise
+        endpoint = "https://news.google.com/rss/search?" + urlencode({
+            "q": f"site:{fallback} when:14d", "hl": "en-US", "gl": "US", "ceid": "US:en",
+        })
+        document = _xml(_get(endpoint))
+        if _local_name(document.tag) != "rss":
+            raise SourceError("secondary news index did not return RSS")
+        indexed = True
     cutoff = now - timedelta(days=lookback_days)
     articles: dict[str, dict] = {}
     for item in document.iter():
@@ -203,15 +216,21 @@ def _rss(source: str, limit: int, lookback_days: int, now: datetime):
                         if _local_name(child.tag) == "link" and child.attrib.get("rel", "alternate") == "alternate"), "")
         if not title or timestamp is None or not cutoff <= timestamp <= now or not _is_web_link(url):
             continue
+        if indexed:
+            origin = next((child.attrib.get("url", "") for child in item if _local_name(child.tag) == "source"), "")
+            host = urlsplit(origin).hostname or ""
+            if host != fallback and not host.endswith("." + fallback):
+                continue
         key = hashlib.sha256(url.encode()).hexdigest()
         article_publisher = _get_child_text(item, "source") or publisher
         # Retain short publisher feed descriptions, never scrape the linked article.
-        summary = "" if source.endswith("-index") else _text_markup(_get_child_text(item, "description", "summary"))[:260]
+        summary = "" if indexed or source.endswith("-index") else _text_markup(_get_child_text(item, "description", "summary"))[:260]
         articles[key] = _row("news", source, "article", key, timestamp.isoformat(), title=title[:350], url=url,
                              summary=summary, publisher=article_publisher, region=region, country=country,
-                             language=language, feed_url=endpoint,
+                             language=language, feed_url=endpoint, collection_method="public_news_index" if indexed else "publisher_feed",
                              published_at=publication.isoformat() if publication else None, time_precision="timestamp",
-                             time_basis="feed_publication" if publication else "feed_update")
+                             published_at_verified=False if indexed else None,
+                             time_basis="secondary_index" if indexed else "feed_publication" if publication else "feed_update")
     yield from sorted(articles.values(), key=lambda row: row["observed_at"], reverse=True)[:limit]
 
 
@@ -226,7 +245,7 @@ def _fred_documents(payload: bytes) -> list[bytes]:
 
 
 def _fred(source: str, limit: int, lookback_days: int, now: datetime):
-    metadata = _config()["fred"]
+    metadata = _config()[source]
     identifiers = list(metadata)
     cutoff = (now - timedelta(days=lookback_days)).date().isoformat()
     today = now.date().isoformat()
@@ -261,7 +280,11 @@ def _fred(source: str, limit: int, lookback_days: int, now: datetime):
                         series[identifier].append(_row("quantitative", source, "series", identifier, day, value=value,
                             name=name, series_key=identifier, region=region, sector=sector, unit=unit, frequency=frequency,
                             url=f"https://fred.stlouisfed.org/series/{identifier}", vintage="latest_revision",
-                            asset_class="index" if sector == "Benchmarks" else None))
+                            asset_class="index" if sector == "Benchmarks" else None,
+                            **({"country": "USA", "publisher": "U.S. Bureau of Economic Analysis",
+                               "time_basis": "reference_period", "historical_publication_time": False,
+                               "measure": "corporate_profits", "method_url": "https://www.bea.gov/data/income-saving/corporate-profits"}
+                              if source == "bea-sector-profits" else {})))
         if seen_columns != set(batch):
             raise SourceError("FRED response lacks requested series: " + ", ".join(sorted(set(batch) - seen_columns)))
     yield from islice(_interleave(reversed(values) for values in series.values()), limit)
@@ -802,6 +825,7 @@ def _news_history(source: str, limit: int, lookback_days: int, now: datetime):
 COLLECTORS = {
     "news-history-2026": ("news", _news_history),
     "fred": ("quantitative", _fred),
+    "bea-sector-profits": ("quantitative", _fred),
     "world-bank": ("quantitative", _world_bank),
     "nasdaq-trader": ("quantitative", _nasdaq),
     "sp500-membership": ("quantitative", _sp500),

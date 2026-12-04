@@ -614,6 +614,15 @@ function readQuote(event) {
     const value = (bid + ask) / 2;
     const prior = observations.midpoint?.value;
     observations.midpoint = { value, time, change: number(prior) ? (value - prior) * 100 : null, spread: (ask - bid) * 100 };
+    const bucket = Math.floor(time / 60000) * 60000;
+    const minutes = observations.minutes || new Map();
+    minutes.set(bucket, value);
+    for (const stamp of minutes.keys()) {
+      if (stamp <= bucket - 3600000) minutes.delete(stamp);
+    }
+    observations.minutes = minutes;
+    const previousMinute = minutes.get(bucket - 60000);
+    observations.minuteChange = number(previousMinute) ? (value - previousMinute) * 100 : null;
   } else if (event.event_type === "last_trade_price") {
     const value = liveNumber(event.price);
     if (value === null || time <= (observations.trade?.time ?? 0)) return;
@@ -630,18 +639,28 @@ function paintMarketQuotes() {
   live.paint = 0;
   if (!live.watched.size) {
     $("live-odds").replaceChildren();
+    showEmpty("live-minute-chart", "No live midpoint observations.");
     return;
   }
   const time = new Intl.DateTimeFormat(undefined, { timeStyle: "medium", timeZone: "UTC" });
-  renderTable("live-odds", ["Market", "Outcome", "Last midpoint", "Midpoint move", "Spread", "Last trade", "Last message (UTC)"], [...live.watched].map(([id, market]) => {
+  renderTable("live-odds", ["Market", "Outcome", "Last midpoint", "Last quote move", "1-minute move", "Spread", "Last trade", "Last message (UTC)"], [...live.watched].map(([id, market]) => {
     const quote = live.quotes.get(id);
     const timestamp = Math.max(quote?.midpoint?.time || 0, quote?.trade?.time || 0);
     return [
       market.title || market.key, market.outcome,
       probability(quote?.midpoint?.value), numericCell(quote?.midpoint?.change, " pp", true),
+      numericCell(quote?.minuteChange, " pp", true),
       numericCell(quote?.midpoint?.spread, " pp"), probability(quote?.trade?.value), timestamp ? time.format(timestamp) : "—",
     ];
   }));
+  const [picked, contract] = [...live.watched].find(([, market]) => market.key === state.market) || live.watched.entries().next().value;
+  const minutes = live.quotes.get(picked)?.minutes || new Map();
+  const points = [...minutes].map(([key, value]) => ({ key, value, label: time.format(key) }));
+  renderChart("live-minute-chart", {
+    points, title: contract.title || "Observed minute midpoints", format: probability,
+    empty: "Waiting for observed minute midpoints for the selected market.",
+    caption: "Last hour of this browser session. Only minutes with streamed quotes appear.",
+  });
 }
 
 function closeMarketStream() {
@@ -1288,7 +1307,7 @@ method("valuation-method", "How company valuation scenarios are calculated", "P/
 method("trend-method", "How average, trend and volatility measures are calculated", "SMA is the simple average of the last 20, 50 or 200 recorded values. Trend uses the order of the current level and moving averages. Volatility uses the dispersion of recent changes and is annualized for daily series. Blank fields indicate insufficient data.");
 method("quant-forecast-method", "How company and sector forecasts are interpreted", "Forecasts estimate the next observed return. Mean absolute error (MAE) shows the typical magnitude of past holdout misses in percentage points.");
 method("evaluation-method", "How training and evaluation are separated", "The model learns on earlier labeled markets and is scored on later resolved markets. The baseline uses the venue price at the same prediction time. Lower Brier score and log loss are better.");
-method("stream-method", "How live quotes are interpreted", "The midpoint averages best bid and ask. Spread is ask minus bid. The midpoint move compares successive quotes during this view. The last trade is a separate observed market price. The historical chart uses the research snapshot.");
+method("stream-method", "How live quotes are interpreted", "The midpoint averages best bid and ask. Spread is ask minus bid. The one-minute change compares the last observed midpoint in consecutive UTC minutes. The browser keeps an hour of observed minute buckets for this view. The last trade is an observed transaction price.");
 method("mix-method", "How market concentration is calculated", "Venue concentration uses the sum of squared venue shares among tracked markets. It is near one when most tracked markets come from one venue. Quote bands use each market’s latest observed implied probability.");
 method("lag-method", "How prediction relationships are calculated", "Aligned daily price changes and probability changes estimate association. A positive lead means the asset change was observed before the prediction change. Slope describes the size of the fitted relationship in the units shown.");
 

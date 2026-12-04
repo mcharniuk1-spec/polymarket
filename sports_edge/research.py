@@ -88,29 +88,62 @@ def _ingest(source: str, domain: str, collector, archive: Path | None) -> dict:
             Path(temp).unlink(missing_ok=True)
 
 
+def _archive_only(source: str, domain: str, collector, archive: Path) -> dict:
+    now = datetime.now(timezone.utc)
+    folder = archive / domain / source / now.date().isoformat()
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(suffix=".part", dir=folder)
+    os.close(fd)
+    count = 0
+    try:
+        with gzip.open(temp, "wt", encoding="utf-8", compresslevel=6) as target:
+            for record in collector():
+                row = store.normalize(record, domain, source)
+                target.write(json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n")
+                count += 1
+        if count:
+            os.replace(temp, folder / f"{now:%H%M%S.%f}.jsonl.gz")
+        return {"name": source, "status": "ready" if count else "empty", "rows": count}
+    except Exception as exc:
+        return {"name": source, "status": "error", "rows": 0, "detail": _status(exc)}
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def _source_domains():
+    from .research_commodity_history import SOURCE as commodities
+    from .research_company import SOURCES as company
+    from .research_country import COUNTRY_SOURCES as country
+    from .research_horizon_history import SOURCE as horizon
+    from .research_listing_history import LISTING_HISTORY_SOURCES as listings
+    from .research_political_history import SOURCE as politics
+    from .research_private_equity import SOURCE as equity
+    from .research_sources import available_sources, source_domain
+    from .research_training_history import SOURCE as training
+    from .research_venue_history import SOURCES as venues
+
+    domains = {source: source_domain(source) for source in available_sources()}
+    quant = (*company, *country, *listings, politics, equity, commodities, "twse-equity-history")
+    prediction = (horizon, training, *venues)
+    domains.update({name: "quantitative" for name in (*quant, fundamentals.SOURCE, fundamentals.ISSUER_SOURCE)})
+    domains.update({name: "prediction" for name in prediction})
+    domains["gdelt-2026-sample"] = "news"
+    return domains, set((*quant, *prediction, "gdelt-2026-sample", "news-history-2026"))
+
+
 def publish(*, update_briefing: bool = False) -> dict:
     from psycopg.types.json import Jsonb
 
     from .research_briefing import build_briefing
-    from .research_company import SOURCES as COMPANY_SOURCES
-    from .research_country import COUNTRY_SOURCES
-    from .research_private_equity import SOURCE as PRIVATE_EQUITY
-    from .research_horizon_history import SOURCE as HORIZON_SOURCE
     from .research_insights import _timestamp, build_insights
     from .research_cycle import learning_state, recent_reviews
-    from .research_sources import available_sources, source_domain
 
     with store.connection() as conn:
         conn.execute("select pg_advisory_xact_lock(hashtext('polymarket-research-dashboard'))")
         now = datetime.now(timezone.utc)
         observed_sources = store.coverage(conn)
         saved = {source["name"] for source in observed_sources}
-        known = {name: source_domain(name) for name in available_sources()}
-        known.update({name: "quantitative" for name in (fundamentals.SOURCE, fundamentals.ISSUER_SOURCE, "twse-equity-history")})
-        known.update({name: "quantitative" for name in (*COMPANY_SOURCES, *COUNTRY_SOURCES, PRIVATE_EQUITY)})
-        known["kalshi-training-history"] = "prediction"
-        known[HORIZON_SOURCE] = "prediction"
-        known["gdelt-2026-sample"] = "news"
+        known, _ = _source_domains()
         for name, domain in known.items():
             if name not in saved:
                 observed_sources.append({"name": name, "domain": domain, "status": "pending", "rows": 0,
@@ -127,8 +160,23 @@ def publish(*, update_briefing: bool = False) -> dict:
         updated = _timestamp(previous.get("generated_at")) if previous else None
         if update_briefing or updated is None or now - updated >= timedelta(hours=2):
             payload["briefing"] = build_briefing(rows, list(store.report_country_rows(conn)), payload, now)
+            payload["briefing"]["history"] = store.history_coverage(conn, now)
+            payload["briefing"]["political_events"] = store.published_political_events(conn)
+            payload["briefing"]["sector_profit_history"] = store.sector_profit_history(conn)
         else:
             payload["briefing"] = previous
+        retained = {}
+        for item in payload["briefing"].get("history", {}).get("sources", ()):
+            counts = retained.setdefault(item["source"], {})
+            location = item["location"]
+            counts[location] = counts.get(location, 0) + item["observations"]
+        for item in observed_sources:
+            if item["status"] == "pending" and item["name"] in retained:
+                counts = retained[item["name"]]
+                location = "PostgreSQL" if "PostgreSQL" in counts else "local archive"
+                item.update(status="retained", rows=counts[location], detail=f"Historical observations retained in {location}.")
+            elif item["status"] == "pending" and item["name"] == "benchmark-bars":
+                item.update(status="disabled", detail="Optional quote provider. Official index history is collected through FRED.")
         payload["briefing_context"] = [
             {key: item[key] for key in ("title", "fact", "interpretation", "category")}
             for item in payload["briefing"].get("insights", [])[:18]
@@ -165,10 +213,50 @@ def sync_archive(root: Path) -> int:
     return count
 
 
+def catalog_archives(roots: list[Path]) -> int:
+    """Publish statistics about compressed local history without transferring its raw records."""
+    from collections import defaultdict
+
+    now = datetime.now(timezone.utc)
+    buckets = defaultdict(set)
+    entities = defaultdict(set)
+    for root in roots:
+        for path in sorted(root.glob("*/*/*/*.jsonl.gz")):
+            domain, source = path.relative_to(root).parts[:2]
+            with gzip.open(path, "rt", encoding="utf-8") as file:
+                for line in file:
+                    row = store.normalize(json.loads(line), domain, source)
+                    frequency = row["data"].get("frequency") or ""
+                    if not frequency and row["kind"] == "odds" and isinstance(row["data"].get("resolution_seconds"), int):
+                        frequency = f"{row['data']['resolution_seconds']}s"
+                    key = (domain, source, row["kind"], frequency)
+                    identity = row["data"].get("market_key") or row["data"].get("symbol") or row["key"]
+                    buckets[key].add((row["key"], row["observed_at"]))
+                    entities[key].add(identity)
+    by_domain = defaultdict(list)
+    for group, records in buckets.items():
+        domain, source, kind, frequency = group
+        earliest = min(stamp[:10] for _, stamp in records)
+        latest = max(stamp[:10] for _, stamp in records)
+        by_domain[domain].append({"domain": domain, "source": "local-archive-inventory", "kind": "archive_coverage",
+                                  "key": ":".join(group[1:]), "observed_at": now.isoformat(),
+                                  "data": {"source": source, "kind": kind, "frequency": frequency,
+                                           "observations": len(records), "entities": len(entities[group]),
+                                           "first": earliest, "last": latest, "location": "local archive"}})
+    with store.connection() as conn:
+        for domain, rows in by_domain.items():
+            store.write_batch(conn, domain, rows)
+    return len(buckets)
+
+
 def main() -> int:
-    from .research_sources import available_sources, collect, source_domain
+    from .research_sources import collect
+    from .research_commodity_history import SOURCE as COMMODITIES_SOURCE, collect_commodity_history
     from .research_company import SOURCES as COMPANY_SOURCES, collect_company
-    from .research_country import COUNTRY_SOURCES, collect_country
+    from .research_country import COUNTRY_SOURCES, WDI_SOURCE, collect_country
+    from .research_listing_history import LISTING_HISTORY_SOURCES, collect_listing_history
+    from .research_political_history import SOURCE as POLITICAL_SOURCE, collect_political_history
+    from .research_venue_history import SOURCES as HISTORY_SOURCES, collect_venue_history
     from .research_private_equity import SOURCE as PRIVATE_EQUITY, collect_equity
     from .research_horizon_history import SOURCE as HORIZON_SOURCE, collect_horizon_history
     from .research_training_history import SOURCE as TRAINING_SOURCE, collect_training_history
@@ -180,6 +268,8 @@ def main() -> int:
     commands.add_parser("publish")
     restore = commands.add_parser("replay", help="Import compressed observations into the configured PostgreSQL database")
     restore.add_argument("archive", type=Path)
+    catalog = commands.add_parser("catalog-archive", help="Store counts and dates for local archives")
+    catalog.add_argument("archives", type=Path, nargs="+")
     refresh = commands.add_parser("refresh")
     refresh.add_argument("--source", action="append", default=[])
     refresh.add_argument("--domain", choices=tuple(store.SCHEMAS), action="append", default=[])
@@ -187,14 +277,12 @@ def main() -> int:
     refresh.add_argument("--lookback-days", type=int, default=400)
     refresh.add_argument("--workers", type=int, default=4, choices=range(1, 7))
     refresh.add_argument("--archive", type=Path, default=None)
+    refresh.add_argument("--archive-only", action="store_true", help="Collect to compressed disk without connecting to PostgreSQL")
+    refresh.add_argument("--no-publish", action="store_true", help="Defer dashboard publication until several collections are complete")
+    refresh.add_argument("--country", action="append", default=[], metavar="ISO3")
+    refresh.add_argument("--indicator", action="append", default=[], metavar="WDI_CODE")
     args = parser.parse_args()
-    domains = {source: source_domain(source) for source in available_sources()}
-    domains.update({name: "quantitative" for name in (fundamentals.SOURCE, fundamentals.ISSUER_SOURCE)})
-    domains[TRAINING_SOURCE] = "prediction"
-    domains[HORIZON_SOURCE] = "prediction"
-    domains["twse-equity-history"] = "quantitative"
-    domains["gdelt-2026-sample"] = "news"
-    domains.update({name: "quantitative" for name in (*COMPANY_SOURCES, *COUNTRY_SOURCES, PRIVATE_EQUITY)})
+    domains, historical_only = _source_domains()
     if args.command == "sources":
         print(json.dumps(domains, indent=2))
         return 0
@@ -203,14 +291,20 @@ def main() -> int:
             parser.error("--limit must be 1..100000 and --lookback-days must be 1..30000")
         if set(args.source) - domains.keys():
             parser.error("unknown --source; use the sources command to list available sources")
-        historical_only = {"gdelt-2026-sample", "news-history-2026", "twse-equity-history", TRAINING_SOURCE, HORIZON_SOURCE,
-                           *COMPANY_SOURCES, *COUNTRY_SOURCES, PRIVATE_EQUITY}
         chosen = list(dict.fromkeys(args.source + [name for name, domain in domains.items()
                                                   if domain in args.domain and name not in historical_only]))
         if not chosen:
             chosen = [name for name in domains if name not in historical_only]
         if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) for name in chosen):
             parser.error("invalid source name")
+        if args.archive_only and (not args.archive or not args.source or
+                                  {fundamentals.SOURCE, TRAINING_SOURCE, HORIZON_SOURCE}.intersection(chosen)):
+            parser.error("--archive-only needs --archive, explicit sources, and collectors that do not use PostgreSQL")
+        if any(not re.fullmatch(r"[A-Z]{3}", code) for code in args.country):
+            parser.error("--country must be an uppercase ISO3 code")
+        if ((args.country and set(chosen).difference({WDI_SOURCE, POLITICAL_SOURCE}))
+                or (args.indicator and chosen != [WDI_SOURCE])):
+            parser.error("country and indicator filters apply to World Bank or political history")
     try:
         if args.command == "migrate":
             with store.connection() as conn:
@@ -221,6 +315,11 @@ def main() -> int:
             if not args.archive.is_dir():
                 parser.error("archive directory does not exist")
             print(json.dumps({"replayed_observations": sync_archive(args.archive)}))
+            return 0
+        if args.command == "catalog-archive":
+            if any(not archive.is_dir() for archive in args.archives):
+                parser.error("archive directory does not exist")
+            print(json.dumps({"archive_coverage_entries": catalog_archives(args.archives)}))
             return 0
         if args.command == "publish":
             payload = publish(update_briefing=True)
@@ -236,8 +335,19 @@ def main() -> int:
                     return fundamentals.collect_verified_statements(limit=args.limit, lookback_days=args.lookback_days)
                 if name == PRIVATE_EQUITY:
                     return collect_equity(limit=args.limit, lookback_days=args.lookback_days)
+                if name == COMMODITIES_SOURCE:
+                    rows = collect_commodity_history(limit=args.limit, lookback_days=args.lookback_days)
+                    return rows if args.archive_only else (row for row in rows if row["data"].get("measure") == "index")
                 if name in COUNTRY_SOURCES:
-                    return collect_country(name, limit=args.limit, lookback_days=args.lookback_days)
+                    return collect_country(name, limit=args.limit, lookback_days=args.lookback_days,
+                                           countries=args.country, indicators=args.indicator)
+                if name in LISTING_HISTORY_SOURCES:
+                    return collect_listing_history(name, limit=args.limit, lookback_days=args.lookback_days)
+                if name in HISTORY_SOURCES:
+                    return collect_venue_history(name, limit=args.limit, lookback_days=args.lookback_days)
+                if name == POLITICAL_SOURCE:
+                    filters = {"countries": tuple(args.country)} if args.country else {}
+                    return collect_political_history(limit=args.limit, lookback_days=args.lookback_days, **filters)
                 if name in COMPANY_SOURCES:
                     return collect_company(name, limit=args.limit, lookback_days=args.lookback_days)
                 if name == HORIZON_SOURCE:
@@ -251,9 +361,11 @@ def main() -> int:
                     from .research_gdelt import collect_gdelt
                     return collect_gdelt(limit=args.limit, lookback_days=args.lookback_days)
                 return collect(name, limit=args.limit, lookback_days=args.lookback_days)
+            if args.archive_only:
+                return _archive_only(name, domains[name], readings, args.archive)
             return _ingest(name, domains[name], readings, args.archive)
         max_database_mb = int(os.environ.get("RESEARCH_MAX_DATABASE_MB", "0"))
-        if max_database_mb:
+        if max_database_mb and not args.archive_only:
             with store.connection() as conn:
                 size = conn.execute("select pg_database_size(current_database())").fetchone()[0]
             if size > max_database_mb * 1024**2:
@@ -263,9 +375,9 @@ def main() -> int:
             results = list(pool.map(run, (name for name in chosen if name != fundamentals.SOURCE)))
         if fundamentals.SOURCE in chosen:
             results.append(run(fundamentals.SOURCE))
-        force_report = any(result["status"] == "ready" and result["name"] in {*COUNTRY_SOURCES, *COMPANY_SOURCES, HORIZON_SOURCE}
-                           for result in results)
-        payload = publish(update_briefing=force_report)
+        force_report = any(result["status"] == "ready" and result["name"] in historical_only for result in results)
+        payload = ({"status": "deferred", "generated_at": None} if args.archive_only or args.no_publish
+                   else publish(update_briefing=force_report))
         print(json.dumps({"status": payload["status"], "generated_at": payload["generated_at"], "sources": results}))
         return 0 if any(result["status"] == "ready" for result in results) else 2
     except Exception as exc:
