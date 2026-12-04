@@ -6,7 +6,7 @@ on:
       mode:
         description: Refresh Supabase or probe public Polymarket endpoints
         type: choice
-        options: [refresh, prediction-refresh, public-probe]
+        options: [refresh, prediction-refresh, filings-refresh, public-probe]
         default: refresh
   schedule:
     - cron: '7,22,37,52 * * * *'
@@ -28,7 +28,6 @@ jobs:
       RESEARCH_MAX_DATABASE_MB: ${{ vars.RESEARCH_MAX_DATABASE_MB || '420' }}
       RESEARCH_ALLOW_YAHOO: ${{ vars.RESEARCH_ALLOW_YAHOO || '0' }}
       RESEARCH_PRICE_SYMBOLS: ${{ vars.RESEARCH_PRICE_SYMBOLS || 'AAPL,MSFT,NVDA,AMZN,GOOGL,META,TSLA,JPM,XOM,WMT,AMD,AVGO,ORCL,INTC,NFLX,LLY' }}
-      SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -54,6 +53,7 @@ jobs:
         if: inputs.mode != 'public-probe'
         env:
           RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           RESEARCH_MODE: ${{ inputs.mode }}
           RESEARCH_SCHEDULE: ${{ github.event.schedule }}
         run: |
@@ -64,6 +64,10 @@ jobs:
           fi
           if [[ "$RESEARCH_MODE" == 'prediction-refresh' ]]; then
             python -m sports_edge.research refresh --source polymarket --source kalshi --source polymarket-history --limit 350 --lookback-days 14
+            exit
+          fi
+          if [[ "$RESEARCH_MODE" == 'filings-refresh' ]]; then
+            python -m sports_edge.research refresh --source sec-fundamentals --source sec-form4 --source issuer-annual-statements --limit 40 --lookback-days 730
             exit
           fi
           case "$RESEARCH_SCHEDULE" in

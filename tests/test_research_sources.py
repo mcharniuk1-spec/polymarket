@@ -66,13 +66,24 @@ class ResearchSourceTests(TestCase):
         self.assertEqual(odds["data"]["market_key"], "71")
 
     @patch.object(sources, "_page_items")
-    def test_gamma_uses_the_documented_keyset_sort(self, pages):
+    def test_gamma_uses_documented_keyset_filters(self, pages):
         pages.return_value = iter([{"id": 71, "question": "Rate decision?"}])
         with patch.object(sources, "_config", return_value={"gamma_tags": {"politics": ["politics"]}}):
             rows = list(sources._gamma_markets(1))
         self.assertEqual(len(rows), 1)
-        self.assertEqual(pages.call_args.args[1]["order"], "volume_num")
+        self.assertEqual(pages.call_args.args[1], {"closed": "false", "limit": 50, "tag_id": 2})
         self.assertEqual(pages.call_args.args[4], "after_cursor")
+
+    @patch.object(sources, "_page_items")
+    def test_gamma_uses_event_keyset_after_validation_error_and_excludes_sports(self, pages):
+        pages.side_effect = [sources.SourceError("Gamma: HTTP 422"), iter([
+            {"slug": "election", "markets": [{"id": 71, "question": "Rate decision?"},
+                                             {"id": 72, "question": "Match?", "gameStartTime": "2026-12-05"}]}
+        ])]
+        with patch.object(sources, "_config", return_value={"gamma_tags": {"politics": ["politics"]}}):
+            rows = list(sources._gamma_markets(5))
+        self.assertEqual([key for _, key, _ in rows], ["71"])
+        self.assertEqual(rows[0][2]["events"], [{"slug": "election"}])
 
     @patch.object(sources, "_json")
     @patch.object(sources, "_gamma_markets")

@@ -123,8 +123,8 @@ def annual_facts(document: dict, symbol: str, *, start: date, today: date):
 
 def collect_fundamentals(*, limit: int, lookback_days: int, records):
     agent = os.environ.get("SEC_USER_AGENT", "").strip()
-    if not agent or "@" not in agent:
-        raise ValueError("SEC_USER_AGENT requires an organization name and contact address")
+    if not agent or not ("@" in agent or "https://" in agent):
+        raise ValueError("SEC_USER_AGENT requires a project name and an email or public contact URL")
     today = date.today()
     priority = sorted(FOCUS, key=lambda symbol: -records.get(symbol, 0))
     for symbol in priority[:limit]:

@@ -67,7 +67,15 @@ def _get(url: str, query=None, *, user_agent: str = USER_AGENT) -> bytes:
         except HTTPError as exc:
             retryable = exc.code in {408, 429, 500, 502, 503, 504}
             if attempt or not retryable:
-                raise SourceError(f"{host}: HTTP {exc.code}") from exc
+                detail = ""
+                if host in {"gamma-api.polymarket.com", "data-api.polymarket.com"} and exc.code in {400, 422}:
+                    try:
+                        message = json.loads(exc.read(4096)).get("error", "")
+                        if isinstance(message, str):
+                            detail = " " + re.sub(r"[^a-zA-Z0-9 _.,:=-]", "", message)[:140]
+                    except (ValueError, AttributeError, OSError):
+                        pass
+                raise SourceError(f"{host} {urlsplit(url).path}: HTTP {exc.code}{detail}") from exc
             retry_after = exc.headers.get("Retry-After", "")
             if retry_after and (not retry_after.isdigit() or int(retry_after) > 5):
                 raise SourceError(f"{host}: HTTP {exc.code}; retry after provider cooldown") from exc
@@ -529,14 +537,25 @@ def _gamma_markets(max_rows: int):
                 raise
             if not tag_id:
                 continue
-            params = {"closed": "false", "limit": 100, "tag_id": tag_id, "include_tag": "true",
-                      "order": "volume_num", "ascending": "false"}
-            rows = _page_items(f"{GAMMA}/markets/keyset", params, "markets", "next_cursor", "after_cursor", max_pages)
-            for market in rows:
-                tags = _gamma_tag_slugs(market)
-                if market.get("closed") or market.get("sportsMarketType") or tags & {"sports", "esports", "crypto"}:
-                    continue
-                yield category, market
+            params = {"closed": "false", "limit": 50, "tag_id": int(tag_id)}
+            try:
+                rows = _page_items(f"{GAMMA}/markets/keyset", params, "markets", "next_cursor", "after_cursor", max_pages)
+                yield from scoped_markets(category, rows)
+            except SourceError as exc:
+                if "HTTP 422" not in str(exc):
+                    raise
+                events = _page_items(f"{GAMMA}/events/keyset", params, "events", "next_cursor", "after_cursor", max_pages)
+                markets = ({**market, "events": [{"slug": event.get("slug")}], "tags": market.get("tags", event.get("tags", []))}
+                           for event in events for market in event.get("markets", []))
+                yield from scoped_markets(category, markets)
+
+    def scoped_markets(category, rows):
+        for market in rows:
+            tags = _gamma_tag_slugs(market)
+            if (market.get("closed") or market.get("sportsMarketType") or market.get("gameStartTime")
+                    or tags & {"sports", "esports", "crypto"}):
+                continue
+            yield category, market
 
     seen = set()
     for category, market in _interleave(category_markets(category, tags) for category, tags in known_tags.items()):
@@ -735,8 +754,8 @@ def _form4_items(document, accession, published_at, filing_url):
 
 def _sec_form4(source: str, limit: int, lookback_days: int, now: datetime):
     user_agent = os.getenv("SEC_USER_AGENT", "")
-    if not re.search(r"\S+@\S+\.\S+", user_agent):
-        raise SourceError("SEC_USER_AGENT must identify the collector and contain a contact email")
+    if not re.search(r"(?:\S+@\S+\.\S+|https://\S+)", user_agent):
+        raise SourceError("SEC_USER_AGENT must identify the collector and provide a public contact")
     cutoff = now - timedelta(days=lookback_days)
     endpoint = "https://www.sec.gov/cgi-bin/browse-edgar"
     feed = _xml(_get(endpoint, {"action": "getcurrent", "type": "4", "owner": "only", "count": 100, "output": "atom"},
