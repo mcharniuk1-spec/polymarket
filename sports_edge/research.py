@@ -92,6 +92,7 @@ def publish() -> dict:
     from psycopg.types.json import Jsonb
 
     from .research_insights import build_insights
+    from .research_cycle import learning_state, recent_reviews
     from .research_sources import available_sources, source_domain
 
     with store.connection() as conn:
@@ -100,7 +101,9 @@ def publish() -> dict:
         observed_sources = store.coverage(conn)
         saved = {source["name"] for source in observed_sources}
         known = {name: source_domain(name) for name in available_sources()}
-        known.update({name: "quantitative" for name in (fundamentals.SOURCE, fundamentals.ISSUER_SOURCE)})
+        known.update({name: "quantitative" for name in (fundamentals.SOURCE, fundamentals.ISSUER_SOURCE, "twse-equity-history")})
+        known["kalshi-training-history"] = "prediction"
+        known["gdelt-2026-sample"] = "news"
         for name, domain in known.items():
             if name not in saved:
                 observed_sources.append({"name": name, "domain": domain, "status": "pending", "rows": 0,
@@ -108,6 +111,8 @@ def publish() -> dict:
         observed_sources.sort(key=lambda source: (source["domain"], source["name"]))
         rows = list(store.analysis_rows(conn))
         payload = build_insights(rows, as_of=now)
+        payload["learning"] = learning_state(conn)
+        payload["learning"]["assistant_reviews"] = recent_reviews(conn)
         payload["quantitative"]["valuations"] = fundamentals.valuations(rows, now.date())
         payload["quantitative"]["yield_curve"] = fundamentals.yield_curve(rows)
         populated_domains = {row["domain"] for row in rows}
@@ -144,6 +149,7 @@ def sync_archive(root: Path) -> int:
 
 def main() -> int:
     from .research_sources import available_sources, collect, source_domain
+    from .research_training_history import SOURCE as TRAINING_SOURCE, collect_training_history
 
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -162,6 +168,9 @@ def main() -> int:
     args = parser.parse_args()
     domains = {source: source_domain(source) for source in available_sources()}
     domains.update({name: "quantitative" for name in (fundamentals.SOURCE, fundamentals.ISSUER_SOURCE)})
+    domains[TRAINING_SOURCE] = "prediction"
+    domains["twse-equity-history"] = "quantitative"
+    domains["gdelt-2026-sample"] = "news"
     if args.command == "sources":
         print(json.dumps(domains, indent=2))
         return 0
@@ -170,9 +179,11 @@ def main() -> int:
             parser.error("--limit must be 1..100000 and --lookback-days must be 1..30000")
         if set(args.source) - domains.keys():
             parser.error("unknown --source; use the sources command to list available sources")
-        chosen = list(dict.fromkeys(args.source + [name for name, domain in domains.items() if domain in args.domain]))
+        historical_only = {"gdelt-2026-sample", "news-history-2026", "twse-equity-history", TRAINING_SOURCE}
+        chosen = list(dict.fromkeys(args.source + [name for name, domain in domains.items()
+                                                  if domain in args.domain and name not in historical_only]))
         if not chosen:
-            chosen = list(domains)
+            chosen = [name for name in domains if name not in historical_only]
         if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) for name in chosen):
             parser.error("invalid source name")
     try:
@@ -198,6 +209,14 @@ def main() -> int:
                     return fundamentals.collect_fundamentals(limit=args.limit, lookback_days=args.lookback_days, records=counts)
                 if name == fundamentals.ISSUER_SOURCE:
                     return fundamentals.collect_verified_statements(limit=args.limit, lookback_days=args.lookback_days)
+                if name == TRAINING_SOURCE:
+                    return collect_training_history(min(args.limit, 1200), min(args.lookback_days, 365))
+                if name == "twse-equity-history":
+                    from .research_equity_history import collect_equity_history
+                    return collect_equity_history(limit=args.limit, lookback_days=args.lookback_days)
+                if name == "gdelt-2026-sample":
+                    from .research_gdelt import collect_gdelt
+                    return collect_gdelt(limit=args.limit, lookback_days=args.lookback_days)
                 return collect(name, limit=args.limit, lookback_days=args.lookback_days)
             return _ingest(name, domains[name], readings, args.archive)
         max_database_mb = int(os.environ.get("RESEARCH_MAX_DATABASE_MB", "0"))

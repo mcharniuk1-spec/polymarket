@@ -100,7 +100,7 @@ def get_state() -> DashboardState:
 class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         route = urlparse(self.path).path
-        if route.startswith("/downloads/") or route in {"/styles.css", "/app.js", "/favicon.ico", "/api/health", "/api/research", *RESEARCH_STATIC, "/api/summary", "/api/forecasts", "/api/odds-history", "/api/report", "/api/all", "/api/multi-agent", "/api/intelligence", "/api/intelligence-refresh", "/api/cron-refresh", "/api/cron-collector", "/api/cron-daily", "/api/codex-queue", "/api/run-history", "/api/model-state", "/api/correlation-matrix", *CONTRACT_API_ROUTES}:
+        if route.startswith("/downloads/") or route in {"/styles.css", "/app.js", "/favicon.ico", "/api/health", "/api/research", "/api/learning", *RESEARCH_STATIC, "/api/summary", "/api/forecasts", "/api/odds-history", "/api/report", "/api/all", "/api/multi-agent", "/api/intelligence", "/api/intelligence-refresh", "/api/cron-refresh", "/api/cron-collector", "/api/cron-daily", "/api/codex-queue", "/api/run-history", "/api/model-state", "/api/correlation-matrix", *CONTRACT_API_ROUTES}:
             self.send_response(200)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -113,8 +113,13 @@ class Handler(BaseHTTPRequestHandler):
         if route in RESEARCH_STATIC:
             name, content_type = RESEARCH_STATIC[route]
             return self._send_file(WEB_DIR / name, content_type)
+        if route == "/api/learning":
+            snapshot = research_dashboard_payload()
+            return self._send_json(snapshot.get("learning", {}))
         if route == "/api/research":
-            return self._send_json(research_dashboard_payload())
+            snapshot = research_dashboard_payload()
+            snapshot.pop("learning", None)
+            return self._send_json(snapshot)
         if route == "/styles.css":
             return self._send_file(WEB_DIR / "styles.css", "text/css; charset=utf-8")
         if route == "/app.js":
@@ -215,6 +220,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         route = parsed.path
+        if route == "/api/research-assistant":
+            return self._research_assistant()
         if route == "/api/refresh":
             params = parse_qs(parsed.query)
             source_mode = params.get("source", ["fixture"])[0]
@@ -227,6 +234,30 @@ class Handler(BaseHTTPRequestHandler):
             limit = int(params.get("limit", ["12"])[0])
             return self._send_json(drain_codex_queue(limit=limit))
         self.send_error(404, "Not found")
+
+    def _research_assistant(self) -> None:
+        from .research_assistant import AssistantUnavailable, interactive
+
+        address, port = self.server.server_address[:2]
+        allowed_hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+        host, origin = self.headers.get("Host"), self.headers.get("Origin")
+        if (address != "127.0.0.1" or self.client_address[0] != "127.0.0.1" or host not in allowed_hosts
+                or (origin is not None and origin != f"http://{host}")):
+            return self._send_json({"status": "forbidden"}, 403)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if self.headers.get_content_type() != "application/json" or not 1 <= length <= 4096:
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            question, market = body.get("question"), body.get("market_key", "")
+            if not isinstance(question, str) or not 1 <= len(question.strip()) <= 1200 or not isinstance(market, str) or len(market) > 160:
+                raise ValueError
+        except (ValueError, AttributeError, OSError):
+            return self._send_json({"status": "invalid_question"}, 400)
+        try:
+            return self._send_json(interactive(research_dashboard_payload(), question.strip(), market))
+        except AssistantUnavailable as exc:
+            return self._send_json({"status": str(exc), "error": "The research assistant is currently unavailable."}, 503)
 
     def log_message(self, format: str, *args: object) -> None:
         print(f"{self.address_string()} - {format % args}")
@@ -249,14 +280,14 @@ class Handler(BaseHTTPRequestHandler):
             )
         self.send_error(404, "Not found")
 
-    def _send_json(self, payload: object) -> None:
-        self._send_bytes(json.dumps(payload, separators=(",", ":")).encode("utf-8"), "application/json; charset=utf-8")
+    def _send_json(self, payload: object, status: int = 200) -> None:
+        self._send_bytes(json.dumps(payload, separators=(",", ":")).encode("utf-8"), "application/json; charset=utf-8", status)
 
     def _send_text(self, payload: str, content_type: str) -> None:
         self._send_bytes(payload.encode("utf-8"), content_type)
 
-    def _send_bytes(self, payload: bytes, content_type: str) -> None:
-        self.send_response(200)
+    def _send_bytes(self, payload: bytes, content_type: str, status: int = 200) -> None:
+        self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")

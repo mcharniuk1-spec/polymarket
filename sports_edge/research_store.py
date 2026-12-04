@@ -16,8 +16,8 @@ SCHEMAS = {
 MIGRATION = "supabase/migrations/20261204133000_research_engine.sql"
 ANALYSIS_LIMITS = {
     "quantitative": {"series": 35_000, "bar": 45_000, "instrument": 12_000, "disclosure": 2_500, "fundamentals": 1_000},
-    "news": {"article": 2_500},
-    "prediction": {"odds": 45_000, "market": 500, "resolution": 10_000},
+    "news": {"article": 6_000},
+    "prediction": {"odds": 45_000, "market": 500, "resolution": 10_000, "training_example": 15_000},
 }
 
 
@@ -143,14 +143,24 @@ def analysis_rows(conn: Any, *, kinds_filter: set[str] | None = None) -> Iterabl
                             order by source, key, (observed_at at time zone 'UTC')::date, observed_at desc
                         ) daily order by observed_at desc, source, key limit %s
                     """).format(table)
-                elif kind == "bar":
+                elif kind == "article":
                     query = sql.SQL("""
                         (select source, kind, key, observed_at, data, first_seen_at, last_seen_at from {}
-                         where kind = %s and source not in ('benchmark-bars', 'equity-watchlist')
+                         where kind = %s and source not in ('news-history-2026', 'gdelt-2026-sample')
                          order by observed_at desc, source, key limit %s)
                         union all
                         (select source, kind, key, observed_at, data, first_seen_at, last_seen_at from {}
-                         where kind = 'bar' and source in ('benchmark-bars', 'equity-watchlist')
+                         where kind = 'article' and source in ('news-history-2026', 'gdelt-2026-sample')
+                         order by observed_at desc, key limit 6000)
+                    """).format(table, table)
+                elif kind == "bar":
+                    query = sql.SQL("""
+                        (select source, kind, key, observed_at, data, first_seen_at, last_seen_at from {}
+                         where kind = %s and source not in ('benchmark-bars', 'equity-watchlist', 'twse-equity-history')
+                         order by observed_at desc, source, key limit %s)
+                        union all
+                        (select source, kind, key, observed_at, data, first_seen_at, last_seen_at from {}
+                         where kind = 'bar' and source in ('benchmark-bars', 'equity-watchlist', 'twse-equity-history')
                          order by observed_at desc, source, key limit 70000)
                     """).format(table, table)
                 else:

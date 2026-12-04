@@ -11,9 +11,11 @@ const readArray = (value) => Array.isArray(value) ? value : [];
 const number = (value) => typeof value === "number" && Number.isFinite(value);
 const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const count = new Intl.NumberFormat();
+const score = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
 const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 2 });
 const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
+const monthYear = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric", timeZone: "UTC" });
 const fullTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 const chartObservers = new Map();
 const publicMarketStream = "wss://ws-subscriptions-clob.polymarket.com/ws/market";
@@ -445,13 +447,23 @@ function totalsBy(rows, labelFor) {
   return [...totals].map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value || a.name.localeCompare(b.name));
 }
 
+function sourceTime(article) {
+  const basis = article.time_basis || article.availability_basis;
+  const stamp = article.published_at || article.observed_at;
+  if (!stamp) return "";
+  if (basis === "archive_capture" || basis === "archived_snapshot") return "Archive capture " + dateText(article.observed_at || stamp, fullTime) + " UTC";
+  if (basis === "archive_event_date") return "Event date " + dateText(stamp) + " UTC";
+  if (basis === "feed_update") return "Feed update " + dateText(stamp, fullTime) + " UTC";
+  return "Published " + dateText(stamp, fullTime) + " UTC";
+}
+
 function articleList(id, articles) {
   const list = make("ul", "feed-list");
   for (const article of articles.slice(0, 30)) {
     const entry = make("li");
     entry.append(
       safeLink(article.title || "Untitled headline", article.url, "data-link news-title"),
-      make("p", "subtle", [article.source, article.region, dateText(article.published_at, fullTime)].filter(Boolean).join(" · ")),
+      make("p", "subtle", [article.source, article.region, sourceTime(article)].filter(Boolean).join(" · ")),
     );
     if (article.summary) entry.append(make("p", "subtle", String(article.summary).slice(0, 280)));
     const labels = tags([...readArray(article.entities), ...readArray(article.topics)]);
@@ -518,7 +530,7 @@ function renderMarketChart(markets) {
     const links = make("ul", "feed-list");
     for (const item of related.slice(0, 5)) {
       const entry = make("li");
-      entry.append(safeLink(item.title, item.url), make("p", "subtle", [item.source, item.relationship, dateText(item.published_at)].filter(Boolean).join(" · ")));
+      entry.append(safeLink(item.title, item.url), make("p", "subtle", [item.source, item.relationship, sourceTime(item)].filter(Boolean).join(" · ")));
       links.append(entry);
     }
     children.push(make("h3", "", "Related headlines"), links);
@@ -536,10 +548,12 @@ function renderPrediction(prediction) {
     if (select) select.value = value;
     renderMarketChart(markets);
     watchMarketQuotes(markets);
+    updateAssistantContext();
   };
   selectControl("odds-controls", "Prediction market history", marketOptions, state.market, switchMarket);
   renderMarketChart(markets);
   watchMarketQuotes(markets);
+  updateAssistantContext();
   const composition = prediction.fragmentation || {};
   const counts = (rows) => readArray(rows).map((row) => ({ name: row.name, value: row.count }));
   renderBars("prediction-mix", [
@@ -727,6 +741,438 @@ function watchMarketQuotes(markets) {
   syncMarketStream();
 }
 
+const learning = { snapshot: null, forecast: "", fetchedAt: 0, pending: false };
+const labelOf = (value) => typeof value === "string" && value ? value.replaceAll("_", " ") : "—";
+
+function metadata(id, items) {
+  const values = items.filter(([, value]) => value != null && value !== "" && value !== "—");
+  const list = make("dl", "eval-meta");
+  for (const [label, value] of values) {
+    const row = make("div");
+    row.append(make("dt", "", label), make("dd", "", value));
+    list.append(row);
+  }
+  $(id).replaceChildren(list);
+}
+
+function sample(value) {
+  return number(value) ? count.format(value) : "—";
+}
+
+function marketFor(key, source) {
+  return readArray(state.payload?.prediction?.markets).find((row) => row.key === key && (!source || row.source === source));
+}
+
+function marketAnchor(title, key) {
+  if (typeof key !== "string" || !key || key.length > 240) return make("span", "", title);
+  const link = make("a", "data-link", title);
+  link.href = "#prediction/" + encodeURIComponent(key);
+  return link;
+}
+
+function forecastName(row) {
+  const market = marketFor(row.market_key, row.market_source);
+  return row.market_title || row.title || market?.title || row.market_key || "Prediction market";
+}
+
+function evidenceLinks(rows) {
+  const list = make("ul", "feed-list");
+  for (const article of readArray(rows).slice(0, 10)) {
+    const item = make("li");
+    item.append(safeLink(article.title || "Source article", article.url), make("p", "subtle", [
+      article.publisher || article.source, sourceTime(article),
+    ].filter(Boolean).join(" · ")));
+    list.append(item);
+  }
+  return list;
+}
+
+function showForecastEvidence(row) {
+  learning.forecast = row?.market_key || "";
+  const section = $("forecast-evidence");
+  if (!row) {
+    section.replaceChildren();
+    return;
+  }
+  const market = marketFor(row.market_key, row.market_source);
+  const title = make("h3", "", forecastName(row));
+  title.tabIndex = -1;
+  const links = make("p", "subtle");
+  if (market) links.append(marketAnchor("Open market history", row.market_key));
+  if (row.market_url || row.url || market?.url) {
+    if (market) links.append(" · ");
+    links.append(safeLink("Open source market ↗", row.market_url || row.url || market?.url));
+  }
+  const evidence = readArray(row.evidence);
+  const body = evidence.length
+    ? evidenceLinks(evidence)
+    : make("p", "empty", "No linked headlines were available for the forecast’s evidence window.");
+  section.replaceChildren(make("div", "evidence-note"), title, links, body);
+}
+
+function renderLearningForecasts() {
+  const rows = readArray(learning.snapshot?.prediction?.forecasts);
+  const term = $("forecast-filter").value.trim().toLowerCase();
+  const matches = term ? rows.filter((row) => [forecastName(row), row.market_source, row.category]
+    .some((value) => typeof value === "string" && value.toLowerCase().includes(term))) : rows;
+  const visible = matches.slice(0, 200);
+  renderTable("learning-forecasts", ["Prediction market", "Venue", "Market quote", "Model estimate", "Observed (UTC)", "Research status", "Evidence"], visible.map((row) => [
+    selectable(forecastName(row), () => {
+      showForecastEvidence(row);
+      $("forecast-evidence").querySelector("h3")?.focus();
+    }),
+    row.market_source, probability(row.venue_probability), probability(row.model_probability), dateText(row.observed_at, fullTime),
+    labelOf(row.eligibility_status || row.status || (row.eligible ? row.model || "Model qualified" : "Venue baseline")), sample(readArray(row.evidence).length),
+  ]), { empty: term ? "No forecast matches the search." : "No prospective forecasts are available.", max: 14 });
+  if (visible.length < matches.length) {
+    $("learning-forecasts").append(make("p", "caption", "Showing up to " + sample(visible.length) + " of " + sample(matches.length) + " matches. Narrow the search to find other forecasts."));
+  }
+  const selected = visible.find((row) => row.market_key === learning.forecast);
+  showForecastEvidence(selected);
+}
+
+function scoreCell(value) {
+  return make("span", "number", number(value) ? score.format(value) : "—");
+}
+
+function renderScoreTable(id, columns) {
+  const datasets = columns.map(([, dataset]) => dataset);
+  const rows = [
+    ["Brier score", ...datasets.map((dataset) => scoreCell(dataset?.brier_score))],
+    ["Log loss", ...datasets.map((dataset) => scoreCell(dataset?.log_loss))],
+  ];
+  renderTable(id, ["Measure", ...columns.map(([label]) => label)], rows, { max: 2 });
+}
+
+function drawCalibration(canvas, bins, baseline) {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (!width || !height) return;
+  const density = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = width * density;
+  canvas.height = height * density;
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  context.scale(density, density);
+  const left = 37, top = 14, right = width - 15, bottom = height - 23;
+  const x = (p) => left + (right - left) * p;
+  const y = (p) => bottom - (bottom - top) * p;
+  context.font = "11px ui-monospace, monospace";
+  context.fillStyle = "#59645d";
+  for (const level of [0, .25, .5, .75, 1]) {
+    context.strokeStyle = "#dcded3";
+    context.beginPath();
+    context.moveTo(left, y(level));
+    context.lineTo(right, y(level));
+    context.stroke();
+    context.textAlign = "right";
+    context.fillText(metric(level * 100, "%"), left - 4, y(level) + 3);
+    context.textAlign = "center";
+    context.fillText(metric(level * 100, "%"), x(level), bottom + 16);
+  }
+  context.strokeStyle = "#879185";
+  context.setLineDash([5, 5]);
+  context.beginPath();
+  context.moveTo(left, bottom);
+  context.lineTo(right, top);
+  context.stroke();
+  context.setLineDash([]);
+  context.fillStyle = "#a4502e";
+  for (const bin of baseline) {
+    const size = Math.min(7, 3 + Math.sqrt(bin.count || 0) * 0.6);
+    context.fillRect(x(bin.mean_probability) - size, y(bin.observed_rate) - size, size * 2, size * 2);
+  }
+  context.fillStyle = "#256547";
+  for (const bin of bins) {
+    context.beginPath();
+    context.arc(x(bin.mean_probability), y(bin.observed_rate), Math.min(7, 3 + Math.sqrt(bin.count || 0) * 0.6), 0, Math.PI * 2);
+    context.fill();
+  }
+}
+
+function renderCalibration(values, baselineValues) {
+  const id = "learning-calibration";
+  chartObservers.get(id)?.disconnect();
+  chartObservers.delete(id);
+  const valid = (row) => probability(row.mean_probability) !== "—" && probability(row.observed_rate) !== "—";
+  const bins = readArray(values).filter(valid);
+  const baseline = readArray(baselineValues).filter(valid);
+  if (!bins.length && !baseline.length) {
+    showEmpty(id, "Calibration points need enough resolved holdout forecasts.");
+    return;
+  }
+  const figure = make("figure", "chart");
+  const canvas = make("canvas");
+  const caption = "Horizontal axis shows mean forecast probability. Vertical axis shows the observed outcome frequency. The dashed line marks perfect calibration.";
+  canvas.setAttribute("role", "img");
+  const describe = (rows, label) => rows.map((bin) => label + " " + probability(bin.mean_probability) + " forecast, " + probability(bin.observed_rate) + " observed, n=" + sample(bin.count)).join("; ");
+  canvas.setAttribute("aria-label", [caption, describe(bins, "Model"), describe(baseline, "Venue")].filter(Boolean).join(" "));
+  const legend = make("p", "caption calibration-legend");
+  if (bins.length) legend.append(make("span", "legend-model", "● Model"));
+  if (baseline.length) legend.append(make("span", "legend-venue", "■ Venue quote"));
+  figure.append(canvas, legend, make("figcaption", "", caption));
+  $(id).replaceChildren(figure);
+  const observer = new ResizeObserver(() => drawCalibration(canvas, bins, baseline));
+  observer.observe(canvas);
+  chartObservers.set(id, observer);
+}
+
+function renderHistoryCoverage(coverage) {
+  const months = [...readArray(coverage?.months)].reverse();
+  renderTable("news-history-months", ["Month (UTC)", "Days with records", "Articles"], months.map((item) => [
+    dateText(item.month, monthYear), sample(item.days), sample(item.articles),
+  ]), { empty: "No historical news coverage has been recorded." });
+  const days = [...readArray(coverage?.current_month_days)].reverse();
+  renderTable("news-history-days", ["Date (UTC)", "Articles", "Sources"], days.map((item) => [
+    dateText(item.date), sample(item.articles), sample(item.sources),
+  ]), { empty: "No daily news coverage is available for this month." });
+}
+
+function renderPaperReviews(rows) {
+  const reviews = readArray(rows);
+  if (!reviews.length) {
+    showEmpty("paper-reviews", "No paper research reviews have been recorded.");
+    return;
+  }
+  const history = make("ul", "feed-list");
+  for (const run of reviews.slice(0, 8)) {
+    const group = make("li");
+    const detail = make("details");
+    const label = [dateText(run.at, fullTime) + " UTC", labelOf(run.status), sample(readArray(run.reviews).length) + " market reviews"].join(" · ");
+    detail.append(make("summary", "", label));
+    if (run.summary) detail.append(make("p", "subtle", run.summary));
+    const entries = make("ul", "feed-list");
+    for (const item of readArray(run.reviews).slice(0, 8)) {
+      const row = make("li");
+      row.append(safeLink(item.title || item.key, item.url));
+      if (item.conclusion) row.append(make("p", "", item.conclusion));
+      row.append(make("p", "subtle", [item.source, labelOf(item.direction), "Paper proposal " + probability(item.proposed_probability)].filter(Boolean).join(" · ")));
+      if (readArray(item.articles).length) row.append(evidenceLinks(item.articles));
+      entries.append(row);
+    }
+    detail.append(entries);
+    group.append(detail);
+    history.append(group);
+  }
+  $("paper-reviews").replaceChildren(history);
+}
+
+function holdoutEvidence(news) {
+  const examples = readArray(news.matched_holdout_examples);
+  if (!examples.length) return null;
+  const disclosure = make("details", "holdout-evidence");
+  const countText = number(news.matched_holdout_contracts) ? " · " + sample(news.matched_holdout_contracts) + " matched holdout contracts" : "";
+  disclosure.append(make("summary", "", "Headlines available before cutoff" + countText));
+  const rows = make("ul", "feed-list");
+  for (const example of examples) {
+    const row = make("li");
+    row.append(make("h3", "", example.market_title || example.market_key));
+    row.append(make("p", "subtle", [
+      example.market_source, example.category, dateText(example.cutoff_at, fullTime) + " UTC",
+      sample(example.matched_article_count) + " matched articles",
+      example.included_in_scored_holdout ? "Scored holdout" : "Evidence match only",
+    ].filter(Boolean).join(" · ")), evidenceLinks(example.evidence));
+    rows.append(row);
+  }
+  disclosure.append(rows);
+  return disclosure;
+}
+
+function renderProspective(prospective) {
+  const counts = [
+    prospective?.status ? labelOf(prospective.status) : "Results unavailable",
+    number(prospective?.eligible) ? sample(prospective.eligible) + " matched outcomes" : "",
+    number(prospective?.minimum) ? sample(prospective.minimum) + " outcomes required" : "",
+  ];
+  $("learning-paper").replaceChildren(make("p", "subtle", counts.filter(Boolean).join(" · ")));
+  if (number(prospective?.forecast?.brier)) {
+    const normalize = (source) => ({ brier_score: source?.brier, log_loss: source?.log_loss });
+    renderScoreTable("learning-paper-scores", [["Stored paper forecasts", normalize(prospective.forecast)], ["Venue at forecast time", normalize(prospective.venue)]]);
+  } else {
+    $("learning-paper-scores").replaceChildren();
+  }
+}
+
+function renderLearning(snapshot) {
+  const prediction = snapshot?.prediction || {};
+  const quantitative = snapshot?.quantitative || {};
+  const train = prediction.training || {};
+  const check = prediction.validation || {};
+  const news = prediction.news_addon || {};
+  const available = Boolean(prediction.status || quantitative.status);
+  const provenance = $("learning-provenance");
+  const status = prediction.status ? labelOf(prediction.status) : "Evaluation unavailable";
+  provenance.replaceChildren(make("p", "training-status", status));
+  provenance.append(make("div"));
+  provenance.lastElementChild.id = "learning-metadata";
+  metadata("learning-metadata", [
+    ["Predictor", prediction.model ? labelOf(prediction.model) : ""],
+    ["Training records", sample(check.train_count ?? train.examples)],
+    ["Holdout records", sample(check.holdout_count)],
+    ["Holdout records scored", sample(check.scored_count)],
+    ["Holdout result", check.status ? labelOf(check.status) : ""],
+    ["Event groups", sample(train.event_groups)],
+    ["Purged records", sample(check.purged_count)],
+    ["Earliest validation cutoff (UTC)", dateText(check.cutoff_at, fullTime)],
+    ["Forecast horizon", number(prediction.horizon_hours) ? sample(prediction.horizon_hours) + " hours" : ""],
+    ["Generated", dateText(snapshot?.generated_at, fullTime)],
+    ["Venues", Array.isArray(train.venues) ? train.venues.join(", ") : sample(train.venues)],
+  ]);
+  if (prediction.method) provenance.append(make("p", "subtle", prediction.method));
+  if (number(check.brier_skill)) provenance.append(make("p", "subtle", "Relative Brier improvement vs venue " + metric(check.brier_skill * 100, "%", true)));
+  if (!available) provenance.append(make("p", "empty", "Training and validation will appear after sufficient labeled source observations are available."));
+  renderScoreTable("learning-scores", [["Model", check.model], ["Venue quote", check.venue]]);
+  renderCalibration(prediction.calibration, prediction.venue_calibration);
+  renderTable("learning-venues", ["Venue", "Training", "Holdout", "Scored", "Model Brier", "Venue Brier", "Cutoff (UTC)", "Result"], readArray(check.by_venue).map((row) => [
+    row.market_source, sample(row.train_count), sample(row.holdout_count), sample(row.scored_count),
+    scoreCell(row.model?.brier_score), scoreCell(row.venue?.brier_score), dateText(row.cutoff_at, fullTime), labelOf(row.status),
+  ]), { empty: "No venue has a published validation window." });
+  renderTable("learning-topics", ["Topic", "Scored", "Event groups", "Model Brier", "Venue Brier", "Result"], readArray(check.by_category).map((row) => [
+    row.category, sample(row.scored_count), sample(row.event_groups), scoreCell(row.model?.brier_score),
+    scoreCell(row.venue?.brier_score), labelOf(row.status),
+  ]), { empty: "No topic has a published validation window." });
+  const newsLine = make("p", "subtle", [
+    news.status ? labelOf(news.status) : "News signal has no published evaluation",
+    number(news.training_count) ? sample(news.training_count) + " training" : "",
+    number(news.holdout_count) ? sample(news.holdout_count) + " holdout" : "",
+    number(news.timed_article_count) ? sample(news.timed_article_count) + " timestamped articles" : "",
+    number(news.archived_snapshot_count) ? sample(news.archived_snapshot_count) + " archive captures" : "",
+  ].filter(Boolean).join(" · "));
+  const newsView = $("learning-news");
+  newsView.replaceChildren(newsLine);
+  if (number(news.model?.brier_score) || number(news.price_only?.brier_score)) {
+    const metrics = make("div");
+    metrics.id = "learning-news-scores";
+    newsView.append(metrics);
+    renderScoreTable(metrics.id, [["Model + news", news.model], ["Price model", news.price_only], ["Venue quote", news.venue]]);
+  }
+  const exampleEvidence = holdoutEvidence(news);
+  if (exampleEvidence) newsView.append(exampleEvidence);
+  const quantStatus = $("quant-forecast-status");
+  const quantValidation = quantitative.validation || {};
+  const quantMeta = make("div");
+  quantMeta.id = "quant-evaluation-metadata";
+  quantStatus.replaceChildren(make("p", "subtle", [quantitative.status ? labelOf(quantitative.status) : "Forecast validation unavailable", quantitative.method].filter(Boolean).join(" · ")), quantMeta);
+  metadata(quantMeta.id, [
+    ["Series evaluated", sample(quantValidation.series_count)],
+    ["Holdout residuals", sample(quantValidation.holdout_count)],
+    ["Model MAE", metric(quantValidation.model_mae, " pp")],
+    ["Zero-return baseline MAE", metric(quantValidation.baseline_mae, " pp")],
+  ]);
+  renderTable("quant-forecasts", ["Series", "Sector / region", "Source", "Last observed", "Next-session estimate", "Model candidate", "Model MAE", "Baseline MAE", "Train / holdout", "Status"], readArray(quantitative.forecasts).map((row) => {
+    const name = make("div");
+    name.append(safeLink(row.name || row.key, row.url));
+    if (number(row.members_count)) name.append(make("p", "subtle", sample(row.members_count) + " cohort members"));
+    return [
+      name, [row.sector, row.region].filter(Boolean).join(" · ") || "—", row.source, dateText(row.last_observed_at),
+      numericCell(row.next_return_pct, "%", true), numericCell(row.model_return_pct, "%", true),
+      numericCell(row.model_mae, " pp"), numericCell(row.baseline_mae, " pp"),
+      sample(row.training_count) + " / " + sample(row.holdout_count), labelOf(row.status),
+    ];
+  }), { empty: "No company or sector forecast reached the evidence requirements.", max: 14 });
+  renderLearningForecasts();
+  renderProspective(snapshot?.prospective);
+  renderPaperReviews(snapshot?.assistant_reviews);
+  renderHistoryCoverage(snapshot?.news_coverage);
+}
+
+async function refreshLearning(force) {
+  if (learning.pending || (!force && Date.now() - learning.fetchedAt < 300000)) return;
+  learning.pending = true;
+  try {
+    const response = await fetch("/api/learning", { cache: "no-store", signal: AbortSignal.timeout(18000) });
+    if (!response.ok) throw new Error("Learning snapshot unavailable");
+    const payload = await response.json();
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Unexpected learning snapshot");
+    learning.snapshot = payload;
+    learning.fetchedAt = Date.now();
+    renderLearning(payload);
+  } catch {
+    if (!learning.snapshot) renderLearning({});
+  } finally {
+    learning.pending = false;
+  }
+}
+
+function selectedAssistantMarket() {
+  return $("prediction").hidden ? null : marketFor(state.market);
+}
+
+function updateAssistantContext() {
+  const market = selectedAssistantMarket();
+  $("assistant-use-market").disabled = !market;
+  $("assistant-market-context").textContent = market ? "Include selected market: " + market.title : "No market selected";
+}
+
+function assistantReferences(heading, rows, isMarket) {
+  const results = readArray(rows).slice(0, 10);
+  if (!results.length) return null;
+  const disclosure = make("details");
+  disclosure.open = true;
+  const list = make("ul", "feed-list");
+  for (const row of results) {
+    const item = make("li");
+    const title = row.title || (isMarket ? "Prediction market" : "Source article");
+    const key = row.key || row.market_key;
+    if (isMarket && key && marketFor(key)) {
+      item.append(marketAnchor(title, key));
+      if (row.url) item.append(" · ", safeLink("Venue ↗", row.url));
+    } else {
+      item.append(safeLink(title, row.url));
+    }
+    list.append(item);
+  }
+  disclosure.append(make("summary", "", heading), list);
+  return disclosure;
+}
+
+function addAssistantMessage(question, result) {
+  const messages = $("assistant-messages");
+  const article = make("article", "assistant-message");
+  article.append(make("p", "assistant-question", question), make("p", "assistant-answer", result.answer));
+  const links = assistantReferences("Related markets", result.markets, true);
+  const articles = assistantReferences("Source articles", result.articles, false);
+  if (links) article.append(links);
+  if (articles) article.append(articles);
+  messages.append(article);
+}
+
+async function askAssistant(event) {
+  event.preventDefault();
+  const field = $("assistant-question");
+  const button = $("ask-assistant");
+  const status = $("assistant-status");
+  const question = field.value.trim();
+  if (button.disabled || question.length < 3 || question.length > field.maxLength) return;
+  const market = $("assistant-use-market").checked ? selectedAssistantMarket() : null;
+  const data = { question };
+  if (market) data.market_key = market.key;
+  button.disabled = true;
+  status.textContent = "Reading available research…";
+  try {
+    const response = await fetch("/api/research-assistant", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+      signal: AbortSignal.timeout(26000),
+    });
+    const result = await response.json();
+    if (!response.ok || typeof result?.answer !== "string" || !result.answer.trim()) {
+      status.textContent = result?.status === "not_configured" || result?.status === "disabled"
+        ? "The research assistant is unavailable in this deployment."
+        : response.status === 429 ? "The assistant is at capacity. Try again shortly." : "The assistant could not answer this question.";
+      return;
+    }
+    addAssistantMessage(question, result);
+    status.textContent = "";
+    if (field.value.trim() === question) field.value = "";
+  } catch {
+    status.textContent = "The research assistant could not connect. Your question is ready to retry.";
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function renderCoverage(rows) {
   renderTable("coverage-table", ["Source", "Chapter", "Latest attempt", "Rows", "Updated (UTC)", "Detail"], readArray(rows).map((row) => [
     row.name || row.source, row.domain, row.status, number(row.rows) ? count.format(row.rows) : "—", dateText(row.updated_at, fullTime), row.detail,
@@ -734,7 +1180,7 @@ function renderCoverage(rows) {
 }
 
 function showChapter() {
-  const hash = location.hash.slice(1);
+  const [hash, encoded] = location.hash.slice(1).split("/", 2);
   const chapter = Object.hasOwn(sections, hash) ? hash : "quantitative";
   const [title, description] = sections[chapter];
   $("page-title").textContent = title;
@@ -745,7 +1191,23 @@ function showChapter() {
     if (link.hash === "#" + chapter) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
+  if (chapter === "prediction" && encoded) {
+    try {
+      const key = decodeURIComponent(encoded);
+      if (key && key.length <= 240) {
+        state.market = key;
+        if (state.payload) {
+          renderPrediction(state.payload.prediction || {});
+          $("odds-title").tabIndex = -1;
+          $("odds-title").focus();
+        }
+      }
+    } catch {
+      // Ignore malformed dashboard links.
+    }
+  }
   syncMarketStream();
+  updateAssistantContext();
 }
 
 function render(snapshot) {
@@ -783,6 +1245,7 @@ async function refresh(manual) {
   if (state.refreshing || (!manual && document.hidden)) return;
   state.refreshing = true;
   $("refresh").disabled = true;
+  void refreshLearning(manual);
   try {
     const response = await fetch("/api/research", { cache: "no-store", signal: AbortSignal.timeout(18000) });
     if (!response.ok) throw new Error("Dashboard request failed");
@@ -790,6 +1253,8 @@ async function refresh(manual) {
     if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) throw new Error("Unexpected research snapshot");
     render(snapshot);
     state.payload = snapshot;
+    if (learning.snapshot) renderLearningForecasts();
+    updateAssistantContext();
   } catch {
     if (!state.payload) render({ status: "error" });
     else {
@@ -810,6 +1275,8 @@ method("breadth-method", "How market breadth is calculated", "Each covered listi
 method("correlation-method", "How correlation is calculated", "Pearson correlation ranges from −1 to +1 and measures linear association among matched observations. The matched-day count shows the sample size.");
 method("valuation-method", "How company valuation scenarios are calculated", "P/E is price divided by earnings per share. P/B is price divided by book value per share. The base scenario uses the median sector peer P/E when at least three eligible peers qualify. Otherwise it uses an illustrative 15× P/E. Low and high scenarios are 20% below and above base. Base vs price compares the scenario with the market price.");
 method("trend-method", "How average, trend and volatility measures are calculated", "SMA is the simple average of the last 20, 50 or 200 recorded values. Trend uses the order of the current level and moving averages. Volatility uses the dispersion of recent changes and is annualized for daily series. Blank fields indicate insufficient data.");
+method("quant-forecast-method", "How company and sector forecasts are interpreted", "Forecasts estimate the next observed return. Mean absolute error (MAE) shows the typical magnitude of past holdout misses in percentage points.");
+method("evaluation-method", "How training and evaluation are separated", "The model learns on earlier labeled markets and is scored on later resolved markets. The baseline uses the venue price at the same prediction time. Lower Brier score and log loss are better.");
 method("stream-method", "How live quotes are interpreted", "The midpoint averages best bid and ask. Spread is ask minus bid. The midpoint move compares successive quotes during this view. The last trade is a separate observed market price. The historical chart uses the research snapshot.");
 method("mix-method", "How market concentration is calculated", "Venue concentration uses the sum of squared venue shares among tracked markets. It is near one when most tracked markets come from one venue. Quote bands use each market’s latest observed implied probability.");
 method("lag-method", "How prediction relationships are calculated", "Aligned daily price changes and probability changes estimate association. A positive lead means the asset change was observed before the prediction change. Slope describes the size of the fitted relationship in the units shown.");
@@ -829,6 +1296,15 @@ for (const link of document.querySelectorAll(".sections a")) {
 }
 window.addEventListener("popstate", showChapter);
 $("refresh").addEventListener("click", () => refresh(true));
+$("forecast-filter").addEventListener("input", renderLearningForecasts);
+$("assistant-form").addEventListener("submit", askAssistant);
+$("open-assistant").addEventListener("click", () => $("assistant-question").focus());
+for (const prompt of document.querySelectorAll(".assistant-prompts button")) {
+  prompt.addEventListener("click", () => {
+    $("assistant-question").value = prompt.textContent.trim();
+    $("assistant-question").focus();
+  });
+}
 const legacySections = new Set(["overview", "contract", "daily-bets", "bets", "news", "events", "intelligence", "model-progress", "categories", "details", "learning", "agents"]);
 const previousQuery = new URLSearchParams(location.search).get("page");
 const previousHash = location.hash.slice(1);

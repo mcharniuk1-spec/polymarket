@@ -1,0 +1,88 @@
+name: Prediction Learning and Paper Review
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Train, capture forecasts, review evidence, or seed historical news
+        type: choice
+        options: [learn, forecast, review, archive-2026]
+        default: learn
+  schedule:
+    - cron: '39 3 * * *'
+    - cron: '19 0,4,8,12,16,20 * * *'
+    - cron: '37 4,12,20 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prediction-learning-and-review
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Install PostgreSQL driver
+        run: python -m pip install 'psycopg[binary]==3.2.9'
+      - name: Train and retain forecasts
+        if: inputs.mode == 'learn' || github.event.schedule == '39 3 * * *'
+        env:
+          RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
+          RESEARCH_MAX_DATABASE_MB: ${{ vars.RESEARCH_MAX_DATABASE_MB || '420' }}
+        run: |
+          collect() {
+            local output status=0
+            output=$(python -m sports_edge.research refresh "$@") || status=$?
+            printf '%s\n' "$output"
+            if [[ "$status" == 2 && -z "$output" ]]; then
+              echo '::warning::Collection paused at the database size limit.'
+              return 0
+            fi
+            [[ "$status" == 0 || "$status" == 2 ]] &&
+              jq -e '.sources | (length > 0) and all(.[]; .status != "error")' <<< "$output" >/dev/null
+          }
+          degraded=0
+          collect --source kalshi-resolved --limit 1200 --lookback-days 7 || degraded=1
+          collect --source kalshi-training-history --limit 350 --lookback-days 14 || degraded=1
+          python -m sports_edge.research_cycle train
+          if [[ "$degraded" == 1 ]]; then
+            echo '::error::Kalshi collection failed. The retained model used previously available observations.'
+            exit 1
+          fi
+      - name: Capture current paper forecasts
+        if: inputs.mode == 'forecast' || github.event.schedule == '19 0,4,8,12,16,20 * * *'
+        env:
+          RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
+          RESEARCH_MAX_DATABASE_MB: ${{ vars.RESEARCH_MAX_DATABASE_MB || '420' }}
+          RESEARCH_MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          if [[ "$RESEARCH_MANUAL" == true ]]; then
+            python -m sports_edge.research refresh --source polymarket --source kalshi --limit 120 --lookback-days 1
+          fi
+          python -m sports_edge.research_cycle train
+      - name: Run a bounded paper evidence review
+        if: inputs.mode == 'review' || github.event.schedule == '37 4,12,20 * * *'
+        env:
+          RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          python -m sports_edge.research_cycle train
+          python -m sports_edge.research_cycle review
+      - name: Refresh the 2026 cited event archive
+        if: inputs.mode == 'archive-2026'
+        env:
+          RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
+          RESEARCH_MAX_DATABASE_MB: ${{ vars.RESEARCH_MAX_DATABASE_MB || '420' }}
+        run: |
+          python -m sports_edge.research refresh --source news-history-2026 --limit 4000 --lookback-days 365
+          python -m sports_edge.research_cycle train

@@ -9,7 +9,7 @@ on:
         options: [refresh, prediction-refresh, prediction-backfill, filings-refresh, public-probe]
         default: refresh
   schedule:
-    - cron: '7,22,37,52 * * * *'
+    - cron: '7 * * * *'
     - cron: '13 */3 * * *'
     - cron: '41 7 * * *'
 
@@ -110,7 +110,7 @@ jobs:
             exit
           fi
           case "$RESEARCH_SCHEDULE" in
-            '7,22,37,52 * * * *')
+            '7 * * * *')
               python -m sports_edge.research refresh --source polymarket --source kalshi --limit 120 --lookback-days 1
               ;;
             '13 */3 * * *')

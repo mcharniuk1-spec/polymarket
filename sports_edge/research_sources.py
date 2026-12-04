@@ -194,7 +194,9 @@ def _rss(source: str, limit: int, lookback_days: int, now: datetime):
         if _local_name(item.tag) not in {"item", "entry"}:
             continue
         title = _text_markup(_get_child_text(item, "title"))
-        timestamp = _timestamp(_get_child_text(item, "pubdate", "published", "date", "updated"))
+        pubdate = _get_child_text(item, "pubdate", "published", "date")
+        publication = _timestamp(pubdate) if pubdate else None
+        timestamp = publication or _timestamp(_get_child_text(item, "updated"))
         url = _get_child_text(item, "link")
         if not url:
             url = next((child.attrib.get("href", "") for child in item
@@ -207,7 +209,9 @@ def _rss(source: str, limit: int, lookback_days: int, now: datetime):
         summary = "" if source.endswith("-index") else _text_markup(_get_child_text(item, "description", "summary"))[:260]
         articles[key] = _row("news", source, "article", key, timestamp.isoformat(), title=title[:350], url=url,
                              summary=summary, publisher=article_publisher, region=region, country=country,
-                             language=language, feed_url=endpoint)
+                             language=language, feed_url=endpoint,
+                             published_at=publication.isoformat() if publication else None, time_precision="timestamp",
+                             time_basis="feed_publication" if publication else "feed_update")
     yield from sorted(articles.values(), key=lambda row: row["observed_at"], reverse=True)[:limit]
 
 
@@ -673,7 +677,8 @@ def _kalshi(source: str, limit: int, lookback_days: int, now: datetime):
                         yield _row("prediction", source, "resolution", key, stamp, title=title, url=url, category=category,
                                    market_source="kalshi", event_ticker=event_ticker, series_ticker=item["ticker"],
                                    resolved_outcome=result.title(), resolved_at=stamp, status="settled",
-                                   rules=market.get("rules_primary"), settlement_value=_probability(market.get("settlement_value_dollars")))
+                                   trade_close_at=market.get("close_time"), occurrence_at=market.get("occurrence_datetime"),
+                                   open_at=market.get("open_time"), rules=market.get("rules_primary"), settlement_value=_probability(market.get("settlement_value_dollars")))
                     continue
                 bid, ask = _probability(market.get("yes_bid_dollars")), _probability(market.get("yes_ask_dollars"))
                 valid_book = bid is not None and ask is not None and 0 < bid <= ask < 1
@@ -788,7 +793,14 @@ def _sec_form4(source: str, limit: int, lookback_days: int, now: datetime):
                 break
 
 
+def _news_history(source: str, limit: int, lookback_days: int, now: datetime):
+    from .research_news_history import collect_history
+
+    yield from collect_history(source, limit, lookback_days, now)
+
+
 COLLECTORS = {
+    "news-history-2026": ("news", _news_history),
     "fred": ("quantitative", _fred),
     "world-bank": ("quantitative", _world_bank),
     "nasdaq-trader": ("quantitative", _nasdaq),
@@ -825,10 +837,10 @@ def source_domain(source: str) -> str:
 
 def collect(source: str, *, limit: int, lookback_days: int) -> Iterator[dict]:
     """Yield at most limit normalized rows. Upstream failures remain visible to callers."""
-    domain = source_domain(source)
+    source_domain(source)
     if not 1 <= limit <= 500_000 or not 1 <= lookback_days <= 365 * 100:
         raise ValueError("limit must be 1–500000 and lookback_days must be 1–36500")
-    adapter = _rss if domain == "news" else COLLECTORS[source][1]
+    adapter = COLLECTORS[source][1] if source in COLLECTORS else _rss
     try:
         yield from islice(adapter(source, limit, lookback_days, _now()), limit)
     except (ValueError, KeyError, TypeError, ET.ParseError, OSError, zipfile.BadZipFile) as exc:

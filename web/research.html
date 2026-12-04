@@ -26,6 +26,7 @@
           <a href="#prediction"><span class="nav-mark" aria-hidden="true">◉</span> Prediction Analysis</a>
         </nav>
 
+        <button id="open-assistant" class="assistant-shortcut" type="button">Research assistant <span aria-hidden="true">↘</span></button>
         <div class="feed">
           <div class="feed-title"><span id="feed-light" class="signal" aria-hidden="true"></span><strong id="feed-state">Connecting</strong></div>
           <p id="feed-time">Waiting for the latest research snapshot.</p>
@@ -74,6 +75,11 @@
             <div class="panel-head"><div><h2 id="movement-title">Latest observations</h2><p>Price, returns and annualized volatility where available</p></div><div id="trend-method"></div></div>
             <div id="asset-table"></div>
           </section>
+          <section class="panel" aria-labelledby="quant-forecast-title">
+            <div class="panel-head"><div><h2 id="quant-forecast-title">Company and sector outlook</h2><p>Forecast horizon, observed validation and uncertainty</p></div><div id="quant-forecast-method"></div></div>
+            <div id="quant-forecast-status"></div>
+            <div id="quant-forecasts"></div>
+          </section>
           <section class="panel" aria-labelledby="valuations-title">
             <div class="panel-head"><div><h2 id="valuations-title">Company valuations</h2><p>Publicly filed fundamentals, market multiples and scenarios</p></div><div id="valuation-method"></div></div>
             <div id="valuations"></div>
@@ -93,7 +99,7 @@
         <section id="news" class="chapter" aria-label="News Analysis" hidden>
           <div class="panel-grid">
             <section class="panel" aria-labelledby="headlines-title">
-              <div class="panel-head"><div><h2 id="headlines-title">Global headlines</h2><p>Publisher timestamps, references and matched entities</p></div><div id="news-controls" class="controls"></div></div>
+              <div class="panel-head"><div><h2 id="headlines-title">Global headlines</h2><p>Publication and archive timestamps with matched entities</p></div><div id="news-controls" class="controls"></div></div>
               <div id="headlines"></div>
             </section>
             <div class="panel-stack">
@@ -107,6 +113,11 @@
               </section>
             </div>
           </div>
+          <section class="panel" aria-labelledby="news-history-title">
+            <div class="panel-head"><div><h2 id="news-history-title">Historical news coverage</h2><p>Stored article counts and days with coverage</p></div></div>
+            <div id="news-history-months"></div>
+            <details class="evidence-note"><summary>Daily coverage this month</summary><div id="news-history-days"></div></details>
+          </section>
           <section class="panel" aria-labelledby="people-title">
             <div class="panel-head"><div><h2 id="people-title">People in public records</h2><p>Reported roles, company ties and dated disclosures</p></div></div>
             <div id="people-table"></div>
@@ -130,6 +141,28 @@
             <p id="quote-status" class="caption" role="status">Waiting for active outcomes.</p>
             <div id="live-odds"></div>
           </section>
+          <section class="panel" aria-labelledby="forecast-title">
+            <div class="panel-head"><div><h2 id="forecast-title">Prediction forecasts</h2><p>Venue quotes, qualified model estimates and source evidence</p></div></div>
+            <div class="forecast-tools"><label for="forecast-filter">Find a market</label><input id="forecast-filter" type="search" placeholder="Search title, topic or venue" autocomplete="off"></div>
+            <div id="learning-forecasts"></div>
+            <div id="forecast-evidence"></div>
+          </section>
+          <section class="panel" aria-labelledby="evaluation-title">
+            <div class="panel-head"><div><h2 id="evaluation-title">Training and evaluation</h2><p>Time-ordered validation against the venue quote</p></div><div id="evaluation-method"></div></div>
+            <div id="learning-provenance"></div>
+            <div class="evaluation-grid">
+              <div><h3>Holdout scores</h3><div id="learning-scores"></div></div>
+              <div><h3>Calibration</h3><div id="learning-calibration"></div></div>
+            </div>
+            <details class="evidence-note"><summary>Venue-by-venue validation</summary><div id="learning-venues"></div></details>
+            <details class="evidence-note"><summary>Validation by topic</summary><div id="learning-topics"></div></details>
+            <div class="evidence-note"><h3>Prospective paper evaluation</h3><div id="learning-paper"></div><div id="learning-paper-scores"></div></div>
+            <div class="evidence-note"><h3>News signal performance</h3><div id="learning-news"></div></div>
+          </section>
+          <section class="panel" aria-labelledby="paper-review-title">
+            <div class="panel-head"><div><h2 id="paper-review-title">Paper research reviews</h2><p>Dated evidence reviews and suggested probabilities for simulation</p></div></div>
+            <div id="paper-reviews"></div>
+          </section>
           <section class="panel" aria-labelledby="markets-title">
             <div class="panel-head"><div><h2 id="markets-title">Tracked markets</h2><p>Recent prices and changes across the research scope</p></div></div>
             <div id="market-table"></div>
@@ -142,6 +175,22 @@
             <div class="panel-head"><div><h2 id="prediction-relations-title">Cross-market signals</h2><p>Observed co-movement, sample sizes and lead or lag where measurable</p></div><div id="lag-method"></div></div>
             <div id="prediction-relations"></div>
           </section>
+        </section>
+
+        <section id="research-assistant" class="panel assistant-panel" aria-labelledby="assistant-title">
+          <div class="panel-head"><div><h2 id="assistant-title">Research assistant</h2><p>Ask about the evidence and find related markets and articles.</p></div></div>
+          <div class="assistant-prompts" aria-label="Suggested questions">
+            <button type="button">Which sectors moved recently, and what evidence is available?</button>
+            <button type="button">How well do the model probabilities calibrate?</button>
+            <button type="button">Which markets are linked to the latest news?</button>
+          </div>
+          <form id="assistant-form" class="assistant-form">
+            <label for="assistant-question">Question</label>
+            <div class="assistant-input"><textarea id="assistant-question" rows="2" minlength="3" maxlength="800" required placeholder="Ask a research question"></textarea><button type="submit" id="ask-assistant">Ask</button></div>
+            <label class="assistant-context"><input id="assistant-use-market" type="checkbox" checked disabled><span id="assistant-market-context">No market selected</span></label>
+          </form>
+          <p id="assistant-status" class="caption" role="status"></p>
+          <div id="assistant-messages" role="log" aria-label="Research conversation" aria-live="polite"></div>
         </section>
 
         <details class="coverage">

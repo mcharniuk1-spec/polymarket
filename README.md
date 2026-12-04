@@ -2,13 +2,15 @@
 
 A research dashboard and PostgreSQL pipeline for answering three questions. What is changing in the economy and financial markets? Which public reports and news explain the context? How have prediction-market prices moved alongside those changes?
 
-The active scope is macroeconomics, politics, stocks and trade. The engine consumes public information for research, backtesting and paper trading. Its collectors run without OpenAI API or Monid.
+The active scope is macroeconomics, politics, stocks and trade. The engine consumes public information for research, backtesting and paper trading. Public-data collectors do not require a model provider. The optional OpenAI research assistant reviews evidence and answers dashboard questions.
 
 ## Dashboard
 
 - **Quantitative & Trading** shows daily breadth, sector and regional moves, equity and commodity trends, benchmarks, volatility, moving averages, a Treasury curve, public disclosures and company valuations. Equity and trading coverage focuses on North America, Europe and Asia. Economic coverage is worldwide.
 - **News Analysis** shows global and regional headlines with publication time, publisher, country, entities and related public filings. A link identifies a match in the available evidence. It does not establish motive or causation.
 - **Prediction Analysis** shows Polymarket and Kalshi contracts, implied probabilities, observed history, venue and topic concentration, related headlines, and time-aligned correlations and lead/lag estimates. The public Polymarket stream displays midpoint, spread and last trade for active outcomes where available. The separate historical baseline reports Brier score and log loss only after 30 comparable pre-settlement quotes.
+- **Learning & history** reports chronological holdouts, venue baselines, news ablation, next-session company and sector forecasts, forward monitoring and the 2026 archive calendar.
+- **Research assistant** answers questions from the published research snapshot and returns market, evidence and dashboard links.
 - **Paper research** remains available at `/paper`. The research dashboard opens at `/` and `/research`.
 
 The **Context Agent** supplies the news and disclosure context. The **Data Agent** supplies observations, coverage and financial metrics. The **Decision Agent** supplies research interpretations, scenario comparisons and paper-only evaluation.
@@ -42,16 +44,16 @@ python scripts/run_research_supabase.py \
   --pooler-host SESSION_POOLER_HOST serve --host 127.0.0.1 --port 8766
 ```
 
-The same helper accepts `cli migrate`, `cli refresh` and `cli publish`. A deployment should provision a separate role for dashboard reads. Its required database permissions are `USAGE` on `research_ops` and `SELECT` with a row-level policy on `research_ops.dashboard`.
+The same helper accepts `cli migrate`, `cli refresh`, `cli publish` and `cycle train`. Add `--enable-openai` before `serve` or `cycle review` to load the existing local `openaikey` into that process. The web page never receives the key. Serve the assistant on loopback. `cycle review` records at most one paid attempt per eight-hour UTC window and requires at least two eligible headlines per market. A deployment should provision a separate role for dashboard reads. Its required database permissions are `USAGE` on `research_ops` and `SELECT` with a row-level policy on `research_ops.dashboard`.
 
 ## Data, sources and coverage
 
 | Domain | Implemented sources | Coverage boundary |
 | --- | --- | --- |
 | Equity universe | Nasdaq Trader, S&P 500 membership, EU/EEA listed-company directory, JPX, HKEX and TWSE | Provider directories overlap. A listing proves inclusion in that directory, independently of price or filing coverage. |
-| Prices and fundamentals | TWSE session closes, FRED benchmarks, optional Yahoo Finance watchlist/benchmarks, SEC CompanyFacts annual filings for focused issuers and a [curated set of issuer statements](config/issuer-annual-statements.json) | Watchlist and annual filing support are bounded. Set `SEC_USER_AGENT` with a legitimate organization and contact address. The optional Yahoo adapter requires provider permission and `RESEARCH_ALLOW_YAHOO=1`. |
+| Prices and fundamentals | TWSE session closes and selected issuer histories from `STOCK_DAY`, FRED benchmarks, optional Yahoo Finance watchlist/benchmarks, SEC CompanyFacts annual filings for focused issuers and a [curated set of issuer statements](config/issuer-annual-statements.json) | Watchlist and annual filing support are bounded. Set `SEC_USER_AGENT` with a legitimate organization and contact address. The optional Yahoo adapter requires provider permission and `RESEARCH_ALLOW_YAHOO=1`. |
 | Economic and commodities | FRED rates, currencies, market indices, energy, metals and agriculture. World Bank country indicators across regions. | The supported start date is series-specific. World Bank and FRED latest revisions may differ from data first released at the time. |
-| News | Public publisher and official RSS/Atom feeds across North America, South America, Europe, Asia, Africa and Oceania, plus headline search feeds for AP and Reuters | The archive stores feed metadata and available excerpts. Coverage depends on feed retention and publication rights. |
+| News | Public publisher and official RSS/Atom feeds across North America, South America, Europe, Asia, Africa and Oceania, plus headline search feeds for AP and Reuters. The 2026 history uses dated current-events citations and sampled GDELT GKG headline snapshots. | The archive stores titles, links, available excerpts and time provenance. Daily event summaries carry date precision. Archived GDELT observations become available at the snapshot time plus a conservative lag. Coverage depends on provider retention and sampling. |
 | Market forecasts | Polymarket Gamma keyset and public price history, Kalshi public market data and verified settlements | Collection is bounded by topic tags, catalog access and the run's limits. Availability and status are tracked per source. |
 | People and public records | US House transaction filing index and SEC Form 4 ingestion | The House source provides filing metadata. Report dates and trade dates are distinct. Private holdings and undisclosed activity remain unknown. |
 
@@ -65,6 +67,14 @@ Public alternatives for due diligence include [SEC Forms 3, 4 and 5](https://www
 - Company valuation uses fiscal-year diluted EPS filed before the matching price. P/E divides the observed price by positive annual EPS. P/B uses book equity and available share counts from the filing. The earnings scenario applies the sector peer median when three eligible peers exist, or an explicitly marked 15× illustrative multiple. The range varies the multiple by 20% each way. A scenario remains an assumption-sensitive estimate.
 - Lead/lag and correlation align observed daily changes and report the matched sample. Correlations remain exploratory. The settlement baseline uses a quote available at a 24-hour horizon, allowing up to six hours of prior quote age. Backfilled observations retain the time the engine first saw them.
 
+## Forecast evaluation
+
+1. Run `python -m sports_edge.research_cycle train` after collecting settlements, price history and headlines. The learning cycle saves dated validation statistics and forecasts, then republishes the dashboard.
+2. The retrospective contract model uses one representative Kalshi contract per event where available and a chronological split. The same held-out outcomes score the candidate and the venue quote. Contracts with outcome information inside the split boundary are purged. The dashboard identifies the historical anchor and reports forecasts recorded live in a separate cohort.
+3. Brier score and log loss both reward better probability forecasts when lower. The candidate must beat the baseline on both metrics before it can replace the venue quote. The news test compares a time-qualified headline-count feature to quote-only training on the same contracts. The dashboard links examples and labels small samples. Association does not establish a causal effect.
+4. Equity models compare next-session ridge autoregression to an unchanged-price forecast in walk-forward evaluation. The sector forecast covers a fixed cohort of observed companies with matching sessions. Unadjusted closes carry venue corporate-action flags. The snapshot reports data freshness, coverage and forecast selection per series.
+5. The OpenAI review uses current linked records and preserves proposals alongside earlier paper reviews. The published probability follows its validated model or venue baseline. [OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses)
+
 ## Storage and automation
 
 PostgreSQL uses `quant_research`, `news_research` and `prediction_research` for observations, plus `research_ops` for health and the published snapshot. RLS protects the tables. The API reads one precomputed snapshot. Stable source, data kind, key and observation time identify rows for repeatable backfills. A source transaction rolls back when fetching or normalization fails. Compressed JSONL persists locally when `--archive` is enabled. Replay streams decompression back into PostgreSQL.
@@ -75,4 +85,6 @@ python -m sports_edge.research publish
 python -m unittest discover -s tests -p 'test_research*.py' -v
 ```
 
-[GitHub Actions](.github/workflows/research-engine.yml) collects market quotes approximately every 15 minutes, headlines and recent market history every three hours, and reference datasets daily. The job uses a dedicated writer DSN in `RESEARCH_DATABASE_URL`. Manual `public-probe` checks Polymarket HTTP and WebSocket availability without database credentials. Manual `prediction-backfill` collects a larger 90-day research batch. GitHub schedules can be delayed. The default cloud size guard pauses collection above 420 MiB. Keep larger archives on local storage and use `--source`, `--limit`, and `--lookback-days` for staged backfills.
+[GitHub Actions](.github/workflows/research-engine.yml) collects market quotes approximately hourly, headlines and recent market history every three hours, and reference datasets daily. The job uses a dedicated writer DSN in `RESEARCH_DATABASE_URL`. Manual `public-probe` checks Polymarket HTTP and WebSocket availability without database credentials. Manual `prediction-backfill` collects a larger 90-day research batch. GitHub schedules can be delayed. The default cloud size guard pauses collection above 420 MiB. Keep larger archives on local storage and use `--source`, `--limit`, and `--lookback-days` for staged backfills.
+
+The [learning workflow](.github/workflows/research-learning.yml) trains on new settlements daily at 03:39 UTC and captures current forecasts at 00:19, 04:19, 08:19, 12:19, 16:19 and 20:19 UTC. Paper evidence reviews are scheduled for 04:37, 12:37 and 20:37 UTC. The four-hour capture cadence fits within the six-hour evaluation window. Provider schedules and write latency can still produce gaps. Only the review step requires the encrypted `OPENAI_API_KEY` GitHub Actions secret. `learn`, `forecast`, `review` and `archive-2026` are also available for manual dispatch.
