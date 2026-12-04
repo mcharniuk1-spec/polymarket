@@ -2,7 +2,7 @@ import json
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from sports_edge.research_learning import learning_payload
+from sports_edge.research_learning import _headline_overlap, _headline_query, _terms, learning_payload
 
 
 AS_OF = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
@@ -111,9 +111,15 @@ class ResearchLearningTest(unittest.TestCase):
         self.assertLess(example["evidence"][0]["available_at"], example["cutoff_at"])
         [forecast] = result["forecasts"]
         self.assertEqual(forecast["status"], "model_probability")
-        self.assertEqual(forecast["model"], "venue_logit_news_count_v1")
+        self.assertEqual(forecast["model"], "venue_logit_news_count_v2")
         self.assertEqual(forecast["probability"], forecast["model_probability"])
         self.assertEqual([article["url"] for article in forecast["evidence"]], ["https://example.com/earlier"])
+
+    def test_headline_must_match_action_alongside_person(self):
+        query = _headline_query("Will Jensen Huang testify in front of Congress before December 2026?")
+        self.assertFalse(_headline_overlap(query, _terms("With Jensen Huang's Reinstatement, Economic Literacy Prevails")))
+        self.assertEqual(_headline_overlap(query, _terms("Congress requests Jensen Huang testimony")),
+                         {"congress", "jensen", "huang", "testify"})
 
     def test_archived_capture_can_match_without_claiming_publication_time(self):
         archived = row("article", "capture", AS_OF - 2 * HOUR, domain="news", source="archival-feed",

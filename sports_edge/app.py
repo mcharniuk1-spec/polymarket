@@ -257,7 +257,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             return self._send_json(interactive(research_dashboard_payload(), question.strip(), market))
         except AssistantUnavailable as exc:
-            return self._send_json({"status": str(exc), "error": "The research assistant is currently unavailable."}, 503)
+            status = str(exc)
+            code = 429 if status in {"local_daily_limit", "provider_http_429"} else 503
+            return self._send_json({"status": status, "error": "The research assistant is currently unavailable."}, code)
 
     def log_message(self, format: str, *args: object) -> None:
         print(f"{self.address_string()} - {format % args}")

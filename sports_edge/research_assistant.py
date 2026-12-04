@@ -13,6 +13,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .research_learning import _headline_overlap, _headline_query, _terms
+
 
 MODEL = "gpt-5-mini"
 MAX_OUTPUT_TOKENS = 1100
@@ -131,15 +133,26 @@ def evidence(snapshot: dict, question: str = "", market_key: str = "", *, automa
 
     for market in current:
         refs = []
+        linked_domains = set()
+        linked_terms = []
         articles = [*market.get("news", [])]
+        headline_query = _headline_query(str(market.get("title") or ""))
         if automated or len(articles) < 3:
-            keywords = _words(market.get("title")) | {word for item in market.get("entities", []) if isinstance(item, str) for word in _words(item)}
-            scored = [(len(keywords & _words(row.get("title"))), row) for row in external_articles]
-            articles.extend(row for score, row in sorted(scored, key=lambda pair: pair[0], reverse=True) if score >= 2)
+            scored = [(len(_headline_overlap(headline_query, _terms(str(row.get("title") or "")))), row)
+                      for row in external_articles]
+            articles.extend(row for score, row in sorted(scored, key=lambda pair: pair[0], reverse=True) if score)
         for article in articles:
+            terms = _terms(str(article.get("title") or ""))
+            url = _public_link(article.get("url"))
+            domain = (urlsplit(url).hostname or "").removeprefix("www.") if url else None
+            if automated and (not _headline_overlap(headline_query, terms) or domain in linked_domains
+                              or any(len(terms & prior) >= 0.8 * len(terms | prior) for prior in linked_terms)):
+                continue
             ref = register_article(article)
             if ref and ref not in refs:
                 refs.append(ref)
+                linked_domains.add(domain)
+                linked_terms.append(terms)
             if len(refs) == 3:
                 break
         if automated and len(refs) < 2:

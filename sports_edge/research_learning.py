@@ -21,13 +21,28 @@ MIN_TRAIN = 60
 MIN_HOLDOUT = 30
 MIN_TRAIN_EVENTS = 20
 MIN_HOLDOUT_EVENTS = 10
+MIN_NEWS_MATCHES = 10
 MIN_QUANT_TRAIN = 40
 MIN_QUANT_HOLDOUT = 20
 EPSILON = 1e-6
 FEATURE_EPSILON = 0.005
 MODEL_NAME = "venue_logit_calibration_v1"
-NEWS_MODEL_NAME = "venue_logit_news_count_v1"
-STOPWORDS = set("about after against ahead among before being between business could company during exact expected greater latest lower market markets people price prices report result should their there these those three under until which while world would years announced announcement".split())
+NEWS_MODEL_NAME = "venue_logit_news_count_v2"
+STOPWORDS = set((
+    "about above across after against ahead all among and any are around before behind being below between business "
+    "can could company days did does down during each end exact expected first for front from greater had has have how "
+    "into last latest less like lower make market markets may month more most much new next near number off one only "
+    "out over people per price prices rate report result said same says should some than that the their there these "
+    "they this those through three time times two under until use was week were what when where which while who "
+    "will with within world would year years yes announced announcement "
+    "jan feb mar apr jun jul aug sep sept oct nov dec january february march april june july august september "
+    "october november december monday tuesday wednesday thursday friday saturday sunday"
+).split())
+HEADLINE_ANCHORS = {"suez", "mandeb", "rcp"}
+HEADLINE_ALIASES = {
+    "realclearpolitics": "rcp", "mandab": "mandeb", "testimony": "testify", "testifies": "testify",
+    "testifying": "testify", "posting": "posts", "posted": "posts", "post": "posts", "tariff": "tariffs",
+}
 
 
 @dataclass(frozen=True)
@@ -266,16 +281,31 @@ def _article_index(rows: list[dict], as_of: datetime) -> tuple[list[datetime], l
 
 
 def _terms(text: str) -> set[str]:
-    return {term for term in re.findall(r"\b[^\W\d_]{4,}\b", text.casefold()) if term not in STOPWORDS}
+    return {HEADLINE_ALIASES.get(term, term) for term in re.findall(r"\b[^\W\d_]{3,}\b", text.casefold())
+            if term not in STOPWORDS}
+
+
+def _headline_query(title: str) -> tuple[set[str], set[str]]:
+    lower_case_context = " ".join(term for term in title.split() if term.islower())
+    return _terms(title), _terms(lower_case_context)
+
+
+def _headline_overlap(query: tuple[set[str], set[str]], article_terms: set[str]) -> set[str]:
+    market_terms, context = query
+    overlap = market_terms & article_terms
+    anchors = market_terms & HEADLINE_ANCHORS
+    if len(overlap) < 2 or (anchors and not overlap & anchors) or (context and not overlap & context):
+        return set()
+    return overlap
 
 
 def _news_features(index: tuple[list[datetime], list[dict]], title: str, as_of: datetime) -> tuple[bool, list[dict]]:
     dates, articles = index
     available = [article for article in articles[bisect_left(dates, as_of - NEWS_WINDOW):bisect_right(dates, as_of)]
                  if article["available"] <= as_of]
-    terms = _terms(title)
-    matched = [(terms & article["terms"], article) for article in available]
-    matched = sorted(((overlap, article) for overlap, article in matched if len(overlap) >= 2),
+    query = _headline_query(title)
+    matched = [(_headline_overlap(query, article["terms"]), article) for article in available]
+    matched = sorted(((overlap, article) for overlap, article in matched if overlap),
                      key=lambda item: (len(item[0]), item[1]["reference"], item[1]["url"]), reverse=True)
     evidence = []
     headlines = set()
@@ -288,7 +318,7 @@ def _news_features(index: tuple[list[datetime], list[dict]], title: str, as_of: 
                          "matched_terms": sorted(overlap)})
         if len(evidence) == 5:
             break
-    return bool(available and len(terms) >= 2), evidence
+    return bool(available and len(query[0]) >= 2), evidence
 
 
 def _news_observations(samples: list[Example], news: tuple) -> list[tuple[Example, list[dict]]]:
@@ -342,9 +372,13 @@ def _prediction_models(examples: list[Example], news: tuple) -> tuple[dict, dict
         news_baseline = [(_predict(matched_price, sample.probability), sample.outcome) for sample, _ in news_test] if matched_price else []
         news_venue = [(sample.probability, sample.outcome) for sample, _ in news_test] if news_model else []
         news_metrics, matched_metrics, news_venue_metrics = map(_metrics, (news_predictions, news_baseline, news_venue))
-        news_qualified = bool(news_model and _adequate([sample for sample, _ in news_test], training=False)
-                              and _improves(news_metrics, matched_metrics) and _improves(news_metrics, news_venue_metrics))
-        addon_validation.append({"market_source": venue, "status": "holdout_improvement" if news_qualified else "no_holdout_improvement" if news_model and _adequate([sample for sample, _ in news_test], training=False) else "insufficient_sample",
+        matched_holdout_count = sum(bool(articles) for _, articles in news_test)
+        enough_matched = matched_holdout_count >= MIN_NEWS_MATCHES
+        scored_sample = bool(news_model and _adequate([sample for sample, _ in news_test], training=False))
+        news_qualified = bool(scored_sample and enough_matched and _improves(news_metrics, matched_metrics)
+                              and _improves(news_metrics, news_venue_metrics))
+        news_status = "holdout_improvement" if news_qualified else "no_holdout_improvement" if scored_sample and enough_matched else "insufficient_sample"
+        addon_validation.append({"market_source": venue, "status": news_status, "matched_holdout_contracts": matched_holdout_count,
                                  "training_count": len(news_train), "holdout_count": len(news_test), "scored_count": len(news_predictions),
                                  "model": news_metrics, "price_only": matched_metrics, "venue": news_venue_metrics})
         addon_predictions.extend(news_predictions)
@@ -375,6 +409,7 @@ def _prediction_models(examples: list[Example], news: tuple) -> tuple[dict, dict
              "training_count": sum(row["training_count"] for row in addon_validation), "holdout_count": sum(row["holdout_count"] for row in addon_validation),
              "scored_count": len(addon_predictions), "model": _metrics(addon_predictions), "price_only": _metrics(addon_base),
              "venue": _metrics(addon_venue), "by_venue": addon_validation,
+             "feature_model": NEWS_MODEL_NAME, "minimum_matched_holdout": MIN_NEWS_MATCHES,
              "timed_article_count": len(news[1]),
              "archived_snapshot_count": sum(article["availability_basis"] == "archived_snapshot" for article in news[1]),
              "matched_holdout_contracts": len(examples_with_headlines),

@@ -150,7 +150,7 @@ def learning_state(conn):
 def recent_reviews(conn):
     records = conn.execute("""
         select data from prediction_research.observations
-        where source=%s and kind='assistant_run'
+        where source=%s and kind in ('assistant_run','assistant_status')
         order by observed_at desc limit 9
     """, (REVIEW_SOURCE,)).fetchall()
     return [record[0] for record in records]
@@ -172,12 +172,22 @@ def review() -> dict:
         previous = earlier.get((market["source"], market["key"]))
         if previous:
             market["previous_paper_review"] = previous
-    if not packet["markets"]:
-        return {"status": "insufficient_matched_news", "attempted": False}
-    if not os.getenv("OPENAI_API_KEY", "").strip():
-        return {"status": "not_configured", "attempted": False}
     now = _now()
     slot = f"{now.date()}:{now.hour // 8}"
+    reason = "not_configured" if not os.getenv("OPENAI_API_KEY", "").strip() else (
+        "insufficient_matched_news" if not packet["markets"] else None
+    )
+    if reason:
+        with store.connection() as conn:
+            conn.execute("select pg_advisory_xact_lock(hashtext('polymarket-assistant-slot'))")
+            previous = conn.execute("""select 1 from prediction_research.observations where source=%s
+                                    and kind='assistant_status' and key=%s and data->>'status'=%s""",
+                                    (REVIEW_SOURCE, slot, reason)).fetchone()
+            if not previous:
+                store.write_batch(conn, "prediction", [_record(REVIEW_SOURCE, "assistant_status", slot, now, {
+                    "status": reason, "at": now.isoformat(), "evidence_method": "specific_headlines_v2", "reviews": [],
+                })])
+        return {"status": reason, "attempted": False}
     with store.connection() as conn:
         conn.execute("select pg_advisory_xact_lock(hashtext('polymarket-assistant-slot'))")
         prior = conn.execute("""select 1 from prediction_research.observations
@@ -193,7 +203,8 @@ def review() -> dict:
         )
         reviews = accepted_reviews(result, packet)
         report = {"status": "ready" if reviews else "insufficient_grounded_reviews", "summary": result["answer"][:3000],
-                  "at": now.isoformat(), "snapshot_at": snapshot["generated_at"], "usage": usage, "reviews": reviews}
+                  "at": now.isoformat(), "snapshot_at": snapshot["generated_at"], "usage": usage, "reviews": reviews,
+                  "evidence_method": "specific_headlines_v2"}
     except AssistantUnavailable as exc:
         report = {"status": str(exc), "at": now.isoformat(), "reviews": []}
     with store.connection() as conn:

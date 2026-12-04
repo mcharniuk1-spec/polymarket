@@ -9,7 +9,7 @@ on:
         options: [learn, forecast, review, archive-2026]
         default: learn
   schedule:
-    - cron: '39 3 * * *'
+    - cron: '39 6 * * *'
     - cron: '19 0,4,8,12,16,20 * * *'
     - cron: '37 4,12,20 * * *'
 
@@ -35,7 +35,7 @@ jobs:
       - name: Install PostgreSQL driver
         run: python -m pip install 'psycopg[binary]==3.2.9'
       - name: Train and retain forecasts
-        if: inputs.mode == 'learn' || github.event.schedule == '39 3 * * *'
+        if: inputs.mode == 'learn' || github.event.schedule == '39 6 * * *'
         env:
           RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
           RESEARCH_MAX_DATABASE_MB: ${{ vars.RESEARCH_MAX_DATABASE_MB || '420' }}
@@ -54,9 +54,12 @@ jobs:
           degraded=0
           collect --source kalshi-resolved --limit 1200 --lookback-days 7 || degraded=1
           collect --source kalshi-training-history --limit 350 --lookback-days 14 || degraded=1
+          collect --source twse-equity-history --limit 130 --lookback-days 7 || degraded=1
+          collect --source news-history-2026 --limit 180 --lookback-days 8 || degraded=1
+          collect --source gdelt-2026-sample --limit 240 --lookback-days 3 || degraded=1
           python -m sports_edge.research_cycle train
           if [[ "$degraded" == 1 ]]; then
-            echo '::error::Kalshi collection failed. The retained model used previously available observations.'
+            echo '::error::One or more daily sources failed. Training retained the available observations.'
             exit 1
           fi
       - name: Capture current paper forecasts

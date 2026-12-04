@@ -941,6 +941,9 @@ function renderPaperReviews(rows) {
     const label = [dateText(run.at, fullTime) + " UTC", labelOf(run.status), sample(readArray(run.reviews).length) + " market reviews"].join(" · ");
     detail.append(make("summary", "", label));
     if (run.summary) detail.append(make("p", "subtle", run.summary));
+    if (readArray(run.reviews).length && !run.evidence_method) {
+      detail.append(make("p", "subtle", "Early trial using the original headline-matching rule."));
+    }
     const entries = make("ul", "feed-list");
     for (const item of readArray(run.reviews).slice(0, 8)) {
       const row = make("li");
@@ -1035,6 +1038,7 @@ function renderLearning(snapshot) {
     news.status ? labelOf(news.status) : "News signal has no published evaluation",
     number(news.training_count) ? sample(news.training_count) + " training" : "",
     number(news.holdout_count) ? sample(news.holdout_count) + " holdout" : "",
+    number(news.matched_holdout_contracts) ? sample(news.matched_holdout_contracts) + " holdout contracts with matched headlines" : "",
     number(news.timed_article_count) ? sample(news.timed_article_count) + " timestamped articles" : "",
     number(news.archived_snapshot_count) ? sample(news.archived_snapshot_count) + " archive captures" : "",
   ].filter(Boolean).join(" · "));
