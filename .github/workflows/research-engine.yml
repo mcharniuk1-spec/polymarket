@@ -1,0 +1,78 @@
+name: Global Research Engine
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Refresh Supabase or probe public Polymarket endpoints
+        type: choice
+        options: [refresh, public-probe]
+        default: refresh
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+    - cron: '13 */3 * * *'
+    - cron: '41 7 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: global-research-engine
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      RESEARCH_MAX_DATABASE_MB: ${{ vars.RESEARCH_MAX_DATABASE_MB || '420' }}
+      RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
+      RESEARCH_ALLOW_YAHOO: ${{ vars.RESEARCH_ALLOW_YAHOO || '0' }}
+      RESEARCH_PRICE_SYMBOLS: ${{ vars.RESEARCH_PRICE_SYMBOLS || 'AAPL,MSFT,NVDA,AMZN,GOOGL,META,TSLA,JPM,XOM,WMT,AMD,AVGO,ORCL,INTC,NFLX,LLY' }}
+      SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Install PostgreSQL driver
+        run: python -m pip install 'psycopg[binary]==3.2.9'
+      - name: Probe public Polymarket discovery
+        if: inputs.mode == 'public-probe'
+        run: |
+          python - <<'PY'
+          from collections import Counter
+          from sports_edge.research_sources import collect
+          for source in ('polymarket', 'polymarket-history'):
+              rows = list(collect(source, limit=30, lookback_days=7))
+              print(source, len(rows), dict(Counter(row['kind'] for row in rows)), flush=True)
+              if not rows:
+                  raise SystemExit(f'{source}: no public observations received')
+          PY
+      - name: Collect and publish observations
+        if: inputs.mode != 'public-probe'
+        env:
+          RESEARCH_SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$RESEARCH_DATABASE_URL" ]]; then
+            echo '::error::Configure the RESEARCH_DATABASE_URL Actions secret to enable research ingestion.'
+            exit 1
+          fi
+          case "$RESEARCH_SCHEDULE" in
+            '7,22,37,52 * * * *')
+              python -m sports_edge.research refresh --source polymarket --source kalshi --limit 120 --lookback-days 1
+              ;;
+            '13 */3 * * *')
+              python -m sports_edge.research refresh --domain news --source polymarket-history --limit 90 --lookback-days 14
+              ;;
+            *)
+              price_sources=()
+              if [[ "$RESEARCH_ALLOW_YAHOO" == 1 ]]; then
+                price_sources=(--source benchmark-bars --source equity-watchlist)
+              fi
+              python -m sports_edge.research refresh --source fred --source world-bank --source nasdaq-trader --source sp500-membership --source europe-listings --source twse-listings --source jpx-listings --source hkex-listings --source twse-bars "${price_sources[@]}" --source us-house-filings --source sec-form4 --source sec-fundamentals --source kalshi-resolved --limit 5000 --lookback-days 730
+              python -m sports_edge.research refresh --source polymarket-history --limit 3500 --lookback-days 90
+              ;;
+          esac

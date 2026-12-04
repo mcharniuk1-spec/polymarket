@@ -1,0 +1,192 @@
+"""PostgreSQL storage for the three public-data research domains."""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+
+SCHEMAS = {
+    "quantitative": "quant_research",
+    "news": "news_research",
+    "prediction": "prediction_research",
+}
+MIGRATION = "supabase/migrations/20261204133000_research_engine.sql"
+ANALYSIS_LIMITS = {
+    "quantitative": {"series": 35_000, "bar": 45_000, "instrument": 12_000, "disclosure": 2_500, "fundamentals": 1_000},
+    "news": {"article": 2_500},
+    "prediction": {"odds": 45_000, "market": 500, "resolution": 10_000},
+}
+
+
+def connection(*, read_only: bool = False) -> Any:
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict
+
+    read_dsn = os.environ.get("RESEARCH_READ_DATABASE_URL") if read_only else None
+    dsn = read_dsn or os.environ.get("RESEARCH_DATABASE_URL")
+    if not dsn:
+        raise ValueError("Set RESEARCH_DATABASE_URL for the research engine")
+    settings = conninfo_to_dict(dsn)
+    host = settings.get("host", "")
+    if host.endswith((".pooler.supabase.com", ".supabase.co")):
+        settings["sslmode"] = "verify-full"
+        settings.setdefault("sslrootcert", str(Path(__file__).resolve().parent.parent / "config/supabase-prod-ca-2021.crt"))
+    settings.setdefault("connect_timeout", "7")
+    settings["application_name"] = "polymarket-research"
+    return psycopg.connect(prepare_threshold=None, **settings)
+
+
+def migrate(conn: Any) -> None:
+    sql = (Path(__file__).resolve().parent.parent / MIGRATION).read_text(encoding="utf-8")
+    with conn.transaction():
+        conn.execute("select pg_advisory_xact_lock(hashtext('polymarket-research-migration'))")
+        conn.execute(sql)
+
+
+def normalize(row: dict, domain: str, source: str) -> dict:
+    if row["domain"] != domain or row["source"] != source:
+        raise ValueError("Source and domain must match the collector registration")
+    if any(not isinstance(row[name], str) or not row[name].strip() for name in ("kind", "key")):
+        raise ValueError("Row kind and key must be nonempty strings")
+    stamp = datetime.fromisoformat(row["observed_at"].replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    if not isinstance(row["data"], dict):
+        raise ValueError("Observation data must be an object")
+    return {**row, "observed_at": stamp.astimezone(timezone.utc).isoformat()}
+
+
+def write_batch(conn: Any, domain: str, rows: Iterable[dict]) -> None:
+    from psycopg import sql
+    from psycopg.types.json import Jsonb
+
+    query = sql.SQL("""
+        insert into {}.observations (source, kind, key, observed_at, data, first_seen_at, last_seen_at)
+        values (%s, %s, %s, %s, %s, clock_timestamp(), clock_timestamp())
+        on conflict (source, kind, key, observed_at) do update
+            set data = excluded.data, last_seen_at = clock_timestamp()
+        where observations.data is distinct from excluded.data
+    """).format(sql.Identifier(SCHEMAS[domain]))
+    values = (
+        (row["source"], row["kind"], row["key"], row["observed_at"], Jsonb(row["data"]))
+        for row in rows
+    )
+    with conn.cursor() as cursor:
+        cursor.executemany(query, values)
+
+
+def mark_source(conn: Any, source: str, domain: str, status: str, rows: int, detail: str) -> None:
+    conn.execute("""
+        insert into research_ops.sources (name, domain, status, rows, last_success_at, detail)
+        values (%s, %s, %s, %s, case when %s = 'ready' then now() end, %s)
+        on conflict (name) do update set
+            status = excluded.status, rows = excluded.rows, detail = excluded.detail,
+            updated_at = clock_timestamp(),
+            last_success_at = coalesce(excluded.last_success_at, sources.last_success_at)
+    """, (source, domain, status, rows, status, detail))
+
+
+def coverage(conn: Any) -> list[dict]:
+    from psycopg.rows import dict_row
+
+    with conn.cursor(row_factory=dict_row) as cursor:
+        records = cursor.execute("select * from research_ops.sources order by domain, name").fetchall()
+    return [
+        {**row, "updated_at": row["updated_at"].isoformat(),
+         "last_success_at": row["last_success_at"].isoformat() if row["last_success_at"] else None}
+        for row in records
+    ]
+
+
+def analysis_rows(conn: Any, *, kinds_filter: set[str] | None = None) -> Iterable[dict]:
+    from psycopg import sql
+    from psycopg.rows import dict_row
+
+    with conn.cursor(row_factory=dict_row) as cursor:
+        for domain, kinds in ANALYSIS_LIMITS.items():
+            for kind, limit in kinds.items():
+                if kinds_filter is not None and kind not in kinds_filter:
+                    continue
+                table = sql.Identifier(SCHEMAS[domain], "observations")
+                if kind in {"instrument", "market"}:
+                    query = sql.SQL("""
+                        select * from (
+                            select distinct on (source, key) source, kind, key, observed_at, data, first_seen_at, last_seen_at
+                            from {} where kind = %s order by source, key, observed_at desc
+                        ) latest order by observed_at desc, source, key limit %s
+                    """).format(table)
+                elif kind == "odds":
+                    query = sql.SQL("""
+                        select * from (
+                            select distinct on (source, key, (observed_at at time zone 'UTC')::date)
+                                source, kind, key, observed_at, data, first_seen_at, last_seen_at
+                            from {} where kind = %s and observed_at >= now() - interval '100 days'
+                            order by source, key, (observed_at at time zone 'UTC')::date, observed_at desc
+                        ) daily order by observed_at desc, source, key limit %s
+                    """).format(table)
+                elif kind == "bar":
+                    query = sql.SQL("""
+                        (select source, kind, key, observed_at, data, first_seen_at, last_seen_at from {}
+                         where kind = %s and source not in ('benchmark-bars', 'equity-watchlist')
+                         order by observed_at desc, source, key limit %s)
+                        union all
+                        (select source, kind, key, observed_at, data, first_seen_at, last_seen_at from {}
+                         where kind = 'bar' and source in ('benchmark-bars', 'equity-watchlist')
+                         order by observed_at desc, source, key limit 70000)
+                    """).format(table, table)
+                else:
+                    query = sql.SQL("""
+                        select source, kind, key, observed_at, data, first_seen_at, last_seen_at from {}
+                        where kind = %s order by observed_at desc, source, key limit %s
+                    """).format(table)
+                for row in cursor.execute(query, (kind, limit)):
+                    yield {**row, "domain": domain, "observed_at": row["observed_at"].isoformat(),
+                           "first_seen_at": row["first_seen_at"].isoformat(), "last_seen_at": row["last_seen_at"].isoformat()}
+
+        if kinds_filter is None:
+            # Calibration needs the specific quote available just before each venue settlement cutoff.
+            # The daily chart sample above can legitimately omit that intraday observation.
+            scored = cursor.execute("""
+                with settlements as (
+                    select key, observed_at from prediction_research.observations
+                    where kind = 'resolution' and source = 'kalshi-resolved'
+                    order by observed_at desc limit 1000
+                )
+                select odds.source, odds.kind, odds.key, odds.observed_at, odds.data,
+                       odds.first_seen_at, odds.last_seen_at
+                from settlements, lateral (
+                    select source, kind, key, observed_at, data, first_seen_at, last_seen_at
+                    from prediction_research.observations
+                    where source = 'kalshi' and kind = 'odds' and key = settlements.key || ':Yes'
+                      and observed_at between settlements.observed_at - interval '30 hours'
+                                          and settlements.observed_at - interval '24 hours'
+                      and last_seen_at <= settlements.observed_at - interval '24 hours'
+                    order by observed_at desc limit 1
+                ) odds
+            """)
+            for row in scored:
+                yield {**row, "domain": "prediction", "observed_at": row["observed_at"].isoformat(),
+                       "first_seen_at": row["first_seen_at"].isoformat(), "last_seen_at": row["last_seen_at"].isoformat()}
+
+
+def dashboard_payload() -> dict:
+    if not (os.environ.get("RESEARCH_READ_DATABASE_URL") or os.environ.get("RESEARCH_DATABASE_URL")):
+        return empty_dashboard("unconfigured", "The research database connection is unconfigured.")
+    try:
+        with connection(read_only=True) as conn:
+            with conn.transaction():
+                conn.execute("set transaction read only")
+                conn.execute("set local statement_timeout = '4s'")
+                row = conn.execute("select payload from research_ops.dashboard where singleton").fetchone()
+        return row[0] if row else empty_dashboard("empty", "Waiting for the first research refresh.")
+    except Exception:
+        # Connection errors can contain private server details. Keep diagnostics out of the public API.
+        return empty_dashboard("unavailable", "The research snapshot is temporarily unavailable.")
+
+
+def empty_dashboard(status: str, detail: str) -> dict:
+    return {"status": status, "detail": detail, "generated_at": None, "storage": "postgresql",
+            "coverage": [], "quantitative": {}, "news": {}, "prediction": {}}

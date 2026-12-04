@@ -3,6 +3,10 @@
   "rewrites": [
     {
       "source": "/",
+      "destination": "/web/research.html"
+    },
+    {
+      "source": "/paper",
       "destination": "/web/index.html"
     },
     {
@@ -16,6 +20,18 @@
     {
       "source": "/styles.css",
       "destination": "/web/styles.css"
+    },
+    {
+      "source": "/research",
+      "destination": "/web/research.html"
+    },
+    {
+      "source": "/research.css",
+      "destination": "/web/research.css"
+    },
+    {
+      "source": "/research.js",
+      "destination": "/web/research.js"
     },
     {
       "source": "/downloads/:path*",

@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Global Market Research · Polymarket</title>
+    <link rel="icon" href="/favicon.ico" type="image/svg+xml">
+    <link rel="stylesheet" href="/research.css">
+    <script defer src="/research.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#content">Skip to research</a>
+    <header class="masthead">
+      <a class="brand" href="/" aria-label="Polymarket Research home">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>Polymarket <b>Research</b></span>
+      </a>
+      <a class="paper-link" href="/paper">Paper console <span aria-hidden="true">↗</span></a>
+    </header>
+
+    <div class="workspace">
+      <aside class="rail">
+        <nav class="sections" aria-label="Research chapters">
+          <a href="#quantitative" aria-current="page"><span class="nav-mark" aria-hidden="true">▥</span> Quantitative &amp; Trading</a>
+          <a href="#news"><span class="nav-mark" aria-hidden="true">▤</span> News Analysis</a>
+          <a href="#prediction"><span class="nav-mark" aria-hidden="true">◉</span> Prediction Analysis</a>
+        </nav>
+
+        <div class="feed">
+          <div class="feed-title"><span id="feed-light" class="signal" aria-hidden="true"></span><strong id="feed-state">Connecting</strong></div>
+          <p id="feed-time">Waiting for the latest research snapshot.</p>
+          <button id="refresh" type="button">Refresh view</button>
+        </div>
+      </aside>
+
+      <main id="content" class="main">
+        <section class="page-intro" aria-labelledby="page-title">
+          <div>
+            <h1 id="page-title">Quantitative &amp; Trading</h1>
+            <p id="page-description">Follow regional and sector performance, economic releases, commodities and public trading disclosures.</p>
+          </div>
+          <p id="snapshot-date" class="snapshot-date" hidden></p>
+        </section>
+
+        <p id="notice" class="notice" role="status">Loading the research snapshot…</p>
+
+        <section id="quantitative" class="chapter" aria-label="Quantitative and Trading">
+          <section class="summary" aria-labelledby="summary-title">
+            <h2 id="summary-title">Daily market brief</h2>
+            <ul id="quant-summary" class="summary-list"><li>Awaiting recorded observations.</li></ul>
+          </section>
+          <div class="panel-grid">
+            <section class="panel" aria-labelledby="asset-chart-title">
+              <div class="panel-head"><div><h2 id="asset-chart-title">Market trends</h2><p>Recorded values in source units</p></div><div id="asset-controls" class="controls"></div></div>
+              <div id="asset-chart"></div>
+            </section>
+            <section class="panel" aria-labelledby="breadth-title">
+              <div class="panel-head"><div><h2 id="breadth-title">Market breadth</h2><p>Equal-weight performance of observed listings</p></div><div id="breadth-method"></div></div>
+              <div id="sector-breadth"></div>
+              <div id="region-breadth"></div>
+            </section>
+          </div>
+          <div class="panel-grid even">
+            <section class="panel" aria-labelledby="benchmark-title">
+              <div class="panel-head"><div><h2 id="benchmark-title">Index benchmarks</h2><p>Observed changes in broad market indices</p></div><div id="benchmark-method"></div></div>
+              <div id="benchmarks"></div>
+            </section>
+            <section class="panel" aria-labelledby="yield-title">
+              <div class="panel-head"><div><h2 id="yield-title">Treasury yield curve</h2><p>Yield by maturity, in percent</p></div><div id="yield-method"></div></div>
+              <div id="yield-curve"></div>
+            </section>
+          </div>
+          <section class="panel" aria-labelledby="movement-title">
+            <div class="panel-head"><div><h2 id="movement-title">Latest observations</h2><p>Price, returns and annualized volatility where available</p></div><div id="trend-method"></div></div>
+            <div id="asset-table"></div>
+          </section>
+          <section class="panel" aria-labelledby="valuations-title">
+            <div class="panel-head"><div><h2 id="valuations-title">Company valuations</h2><p>Publicly filed fundamentals, market multiples and scenarios</p></div><div id="valuation-method"></div></div>
+            <div id="valuations"></div>
+          </section>
+          <div class="panel-grid even">
+            <section class="panel" aria-labelledby="relationship-title">
+              <div class="panel-head"><div><h2 id="relationship-title">Market relationships</h2><p>Correlations across overlapping observations</p></div><div id="correlation-method"></div></div>
+              <div id="asset-correlations"></div>
+            </section>
+            <section class="panel" aria-labelledby="disclosure-title">
+              <div class="panel-head"><div><h2 id="disclosure-title">Public disclosures</h2><p>Reported interests and transactions where available</p></div></div>
+              <div id="disclosures"></div>
+            </section>
+          </div>
+        </section>
+
+        <section id="news" class="chapter" aria-label="News Analysis" hidden>
+          <div class="panel-grid">
+            <section class="panel" aria-labelledby="headlines-title">
+              <div class="panel-head"><div><h2 id="headlines-title">Global headlines</h2><p>Publisher timestamps, references and matched entities</p></div><div id="news-controls" class="controls"></div></div>
+              <div id="headlines"></div>
+            </section>
+            <div class="panel-stack">
+              <section class="panel" aria-labelledby="news-regions-title">
+                <div class="panel-head"><div><h2 id="news-regions-title">Regional coverage</h2><p>Articles by source region</p></div></div>
+                <div id="news-regions"></div>
+              </section>
+              <section class="panel" aria-labelledby="entities-title">
+                <div class="panel-head"><div><h2 id="entities-title">People &amp; companies</h2><p>Mentions matched to known entities</p></div></div>
+                <div id="entities"></div>
+              </section>
+            </div>
+          </div>
+          <section class="panel" aria-labelledby="people-title">
+            <div class="panel-head"><div><h2 id="people-title">People in public records</h2><p>Reported roles, company ties and dated disclosures</p></div></div>
+            <div id="people-table"></div>
+          </section>
+        </section>
+
+        <section id="prediction" class="chapter" aria-label="Prediction Analysis" hidden>
+          <div class="panel-grid">
+            <section class="panel" aria-labelledby="odds-title">
+              <div class="panel-head"><div><h2 id="odds-title">Implied probability</h2><p>Observed outcome prices from prediction venues</p></div><div id="odds-controls" class="controls"></div></div>
+              <div id="odds-chart"></div>
+              <div id="market-context"></div>
+            </section>
+            <section class="panel" aria-labelledby="prediction-coverage-title">
+              <div class="panel-head"><div><h2 id="prediction-coverage-title">Market composition</h2><p>Tracked markets by venue, topic and quote band</p></div><div id="mix-method"></div></div>
+              <div id="prediction-mix"></div>
+            </section>
+          </div>
+          <section class="panel" aria-labelledby="live-odds-title">
+            <div class="panel-head"><div><h2 id="live-odds-title">Live Polymarket quotes</h2><p>Order-book midpoint, spread and last trade for active outcomes</p></div><div id="stream-method"></div></div>
+            <p id="quote-status" class="caption" role="status">Waiting for active outcomes.</p>
+            <div id="live-odds"></div>
+          </section>
+          <section class="panel" aria-labelledby="markets-title">
+            <div class="panel-head"><div><h2 id="markets-title">Tracked markets</h2><p>Recent prices and changes across the research scope</p></div></div>
+            <div id="market-table"></div>
+          </section>
+          <section class="panel" aria-labelledby="baseline-title">
+            <div class="panel-head"><div><h2 id="baseline-title">Forecast baseline</h2><p>Observed implied probabilities compared with verified settlements</p></div></div>
+            <div id="prediction-baseline"></div>
+          </section>
+          <section class="panel" aria-labelledby="prediction-relations-title">
+            <div class="panel-head"><div><h2 id="prediction-relations-title">Cross-market signals</h2><p>Observed co-movement, sample sizes and lead or lag where measurable</p></div><div id="lag-method"></div></div>
+            <div id="prediction-relations"></div>
+          </section>
+        </section>
+
+        <details class="coverage">
+          <summary>Source coverage</summary>
+          <div id="coverage-table"></div>
+        </details>
+
+        <footer class="footer">Research only. Market observations and statistical associations do not establish causation.</footer>
+      </main>
+    </div>
+    <noscript><p class="notice">Enable JavaScript to view the research data.</p></noscript>
+  </body>
+</html>

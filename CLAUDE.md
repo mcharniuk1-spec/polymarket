@@ -1,8 +1,7 @@
 # Polymarket Agent Contract
 
-Follow `AGENTS.md` and the detailed workspace contract in `docs/ai/NEXUS_OBSIDIAN_GRAPHIFY.md`.
+Follow [AGENTS.md](AGENTS.md) and [the project workspace contract](docs/ai/NEXUS_OBSIDIAN_GRAPHIFY.md).
 
-This repo is scoped to a research-only sports odds and market-news analysis MVP. Keep outputs limited to local analysis, historical backtesting, paper-trading logs, forecasts, confidence scores, calibration metrics, simulated ROI, and drawdown reports.
+The active project is a research-only prediction-market engine for macroeconomics, politics, stocks and trade. The primary dashboard covers quantitative and trading research, global news, and prediction markets. Paper trading and historical backtesting remain research workflows.
 
-Do not implement real-money betting, wallet actions, automated order execution, credential storage, or exchange trading execution.
-
+Use public, read-only sources. Keep credentials outside the repository. The project does not execute orders or interact with wallets.

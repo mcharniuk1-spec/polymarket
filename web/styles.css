@@ -2111,3 +2111,11 @@ pre {
     columns: 1;
   }
 }
+
+.actions .research-link {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+  font-weight: 650;
+  text-underline-offset: 3px;
+}

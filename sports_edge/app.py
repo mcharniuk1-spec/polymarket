@@ -19,11 +19,19 @@ from .dashboard_data import build_dashboard_payload, build_report_text
 from .intelligence import load_latest_intelligence, run_intelligence_cycle
 from .managed_pipeline import load_correlations, load_latest_dashboard, load_model_state, load_run_history, run_managed_cycle
 from .orchestrator import CollectorRunConfig, DailyRunConfig, run_collector, run_daily_analysis
+from .research_store import dashboard_payload as research_dashboard_payload
 from .state_store import blob_storage_enabled, durable_storage_configured
 
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
+RESEARCH_STATIC = {
+    "/": ("research.html", "text/html; charset=utf-8"),
+    "/research": ("research.html", "text/html; charset=utf-8"),
+    "/paper": ("index.html", "text/html; charset=utf-8"),
+    "/research.js": ("research.js", "application/javascript; charset=utf-8"),
+    "/research.css": ("research.css", "text/css; charset=utf-8"),
+}
 CONTRACT_API_ROUTES = {
     "/api/status": "status",
     "/api/freshness": "freshness",
@@ -92,7 +100,7 @@ def get_state() -> DashboardState:
 class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         route = urlparse(self.path).path
-        if route.startswith("/downloads/") or route in {"/", "/styles.css", "/app.js", "/favicon.ico", "/api/health", "/api/summary", "/api/forecasts", "/api/odds-history", "/api/report", "/api/all", "/api/multi-agent", "/api/intelligence", "/api/intelligence-refresh", "/api/cron-refresh", "/api/cron-collector", "/api/cron-daily", "/api/codex-queue", "/api/run-history", "/api/model-state", "/api/correlation-matrix", *CONTRACT_API_ROUTES}:
+        if route.startswith("/downloads/") or route in {"/styles.css", "/app.js", "/favicon.ico", "/api/health", "/api/research", *RESEARCH_STATIC, "/api/summary", "/api/forecasts", "/api/odds-history", "/api/report", "/api/all", "/api/multi-agent", "/api/intelligence", "/api/intelligence-refresh", "/api/cron-refresh", "/api/cron-collector", "/api/cron-daily", "/api/codex-queue", "/api/run-history", "/api/model-state", "/api/correlation-matrix", *CONTRACT_API_ROUTES}:
             self.send_response(200)
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -102,8 +110,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         route = parsed.path
-        if route == "/":
-            return self._send_file(WEB_DIR / "index.html", "text/html; charset=utf-8")
+        if route in RESEARCH_STATIC:
+            name, content_type = RESEARCH_STATIC[route]
+            return self._send_file(WEB_DIR / name, content_type)
+        if route == "/api/research":
+            return self._send_json(research_dashboard_payload())
         if route == "/styles.css":
             return self._send_file(WEB_DIR / "styles.css", "text/css; charset=utf-8")
         if route == "/app.js":
