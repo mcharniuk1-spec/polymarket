@@ -253,7 +253,7 @@ function drawSeries(canvas, points, format, bounds) {
   context.fill();
 }
 
-function renderChart(id, { points, title, caption, empty, format, stats, bounds }) {
+function renderChart(id, { points, title, caption, empty, format, stats = [], bounds }) {
   chartObservers.get(id)?.disconnect();
   chartObservers.delete(id);
   if (!points.length) {
