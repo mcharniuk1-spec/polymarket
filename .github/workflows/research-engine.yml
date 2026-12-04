@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Refresh Supabase or probe public Polymarket endpoints
+        description: Choose a collection profile or probe public Polymarket endpoints
         type: choice
-        options: [refresh, prediction-refresh, filings-refresh, public-probe]
+        options: [refresh, prediction-refresh, prediction-backfill, filings-refresh, public-probe]
         default: refresh
   schedule:
     - cron: '7,22,37,52 * * * *'
@@ -37,18 +37,53 @@ jobs:
       - name: Install PostgreSQL driver
         if: inputs.mode != 'public-probe'
         run: python -m pip install 'psycopg[binary]==3.2.9'
+      - uses: actions/setup-node@v4
+        if: inputs.mode == 'public-probe'
+        with:
+          node-version: '22'
       - name: Probe public Polymarket discovery
         if: inputs.mode == 'public-probe'
         run: |
           python - <<'PY'
           from collections import Counter
+          import os
+          from pathlib import Path
           from sports_edge.research_sources import collect
           for source in ('polymarket', 'polymarket-history'):
               rows = list(collect(source, limit=30, lookback_days=7))
               print(source, len(rows), dict(Counter(row['kind'] for row in rows)), flush=True)
               if not rows:
                   raise SystemExit(f'{source}: no public observations received')
+              if source == 'polymarket':
+                  asset = next((outcome['token_id'] for row in rows if row['kind'] == 'market'
+                                and row['data']['status'] == 'active' for outcome in row['data']['outcomes']
+                                if outcome.get('token_id')), None)
+                  if asset is None:
+                      raise SystemExit('No active Polymarket outcome with an asset identifier')
+                  (Path(os.environ['RUNNER_TEMP']) / 'polymarket-probe-asset').write_text(asset)
           PY
+      - name: Probe public Polymarket market stream
+        if: inputs.mode == 'public-probe'
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const asset = readFileSync(join(process.env.RUNNER_TEMP, 'polymarket-probe-asset'), 'utf8');
+          const stream = new WebSocket('wss://ws-subscriptions-clob.polymarket.com/ws/market');
+          const timer = setTimeout(() => { console.error('No market message within 15 seconds'); process.exit(1); }, 15000);
+          stream.addEventListener('open', () => stream.send(JSON.stringify({assets_ids: [asset], type: 'market', custom_feature_enabled: true})));
+          stream.addEventListener('message', ({ data }) => {
+            let events;
+            try { events = JSON.parse(data); } catch { return; }
+            const event = (Array.isArray(events) ? events : [events]).find(item =>
+              item.asset_id === asset && ['book', 'best_bid_ask', 'last_trade_price'].includes(item.event_type));
+            if (!event) return;
+            clearTimeout(timer);
+            console.log('Verified public market stream message:', event.event_type);
+            stream.close();
+          });
+          stream.addEventListener('error', () => { console.error('Market stream connection failed'); process.exit(1); });
+          JS
       - name: Collect and publish observations
         if: inputs.mode != 'public-probe'
         env:
@@ -64,6 +99,10 @@ jobs:
           fi
           if [[ "$RESEARCH_MODE" == 'prediction-refresh' ]]; then
             python -m sports_edge.research refresh --source polymarket --source kalshi --source polymarket-history --limit 350 --lookback-days 14
+            exit
+          fi
+          if [[ "$RESEARCH_MODE" == 'prediction-backfill' ]]; then
+            python -m sports_edge.research refresh --source polymarket --source kalshi --source polymarket-history --limit 6000 --lookback-days 90
             exit
           fi
           if [[ "$RESEARCH_MODE" == 'filings-refresh' ]]; then
