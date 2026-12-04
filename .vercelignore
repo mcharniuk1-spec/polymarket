@@ -21,3 +21,6 @@ reports/**
 docs/ai/vault_bootstrap/**
 graphify-out/**
 reference/**
+api/cron-collector.py
+api/cron-daily.py
+api/cron-refresh.py
