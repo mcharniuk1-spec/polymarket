@@ -6,7 +6,7 @@ on:
       mode:
         description: Refresh Supabase or probe public Polymarket endpoints
         type: choice
-        options: [refresh, public-probe]
+        options: [refresh, prediction-refresh, public-probe]
         default: refresh
   schedule:
     - cron: '7,22,37,52 * * * *'
@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: global-research-engine
+  group: global-research-engine-${{ inputs.mode == 'public-probe' && 'probe' || 'refresh' }}
   cancel-in-progress: false
 
 jobs:
@@ -26,7 +26,6 @@ jobs:
     timeout-minutes: 18
     env:
       RESEARCH_MAX_DATABASE_MB: ${{ vars.RESEARCH_MAX_DATABASE_MB || '420' }}
-      RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
       RESEARCH_ALLOW_YAHOO: ${{ vars.RESEARCH_ALLOW_YAHOO || '0' }}
       RESEARCH_PRICE_SYMBOLS: ${{ vars.RESEARCH_PRICE_SYMBOLS || 'AAPL,MSFT,NVDA,AMZN,GOOGL,META,TSLA,JPM,XOM,WMT,AMD,AVGO,ORCL,INTC,NFLX,LLY' }}
       SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
@@ -37,6 +36,7 @@ jobs:
           python-version: '3.11'
           cache: pip
       - name: Install PostgreSQL driver
+        if: inputs.mode != 'public-probe'
         run: python -m pip install 'psycopg[binary]==3.2.9'
       - name: Probe public Polymarket discovery
         if: inputs.mode == 'public-probe'
@@ -53,12 +53,18 @@ jobs:
       - name: Collect and publish observations
         if: inputs.mode != 'public-probe'
         env:
+          RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
+          RESEARCH_MODE: ${{ inputs.mode }}
           RESEARCH_SCHEDULE: ${{ github.event.schedule }}
         run: |
           set -euo pipefail
           if [[ -z "$RESEARCH_DATABASE_URL" ]]; then
             echo '::error::Configure the RESEARCH_DATABASE_URL Actions secret to enable research ingestion.'
             exit 1
+          fi
+          if [[ "$RESEARCH_MODE" == 'prediction-refresh' ]]; then
+            python -m sports_edge.research refresh --source polymarket --source kalshi --source polymarket-history --limit 350 --lookback-days 14
+            exit
           fi
           case "$RESEARCH_SCHEDULE" in
             '7,22,37,52 * * * *')

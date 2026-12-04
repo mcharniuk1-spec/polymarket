@@ -65,6 +65,29 @@ class ResearchSourceTests(TestCase):
         self.assertEqual(odds["data"]["probability"], 0.32)
         self.assertEqual(odds["data"]["market_key"], "71")
 
+    @patch.object(sources, "_page_items")
+    def test_gamma_uses_the_documented_keyset_sort(self, pages):
+        pages.return_value = iter([{"id": 71, "question": "Rate decision?"}])
+        with patch.object(sources, "_config", return_value={"gamma_tags": {"politics": ["politics"]}}):
+            rows = list(sources._gamma_markets(1))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(pages.call_args.args[1]["order"], "volume_num")
+        self.assertEqual(pages.call_args.args[4], "after_cursor")
+
+    @patch.object(sources, "_json")
+    @patch.object(sources, "_gamma_markets")
+    def test_polymarket_v2_history_does_not_count_settlement_payout_as_odds(self, discover, fetch):
+        discover.return_value = iter([("politics", "71", {"question": "Rate decision?", "outcomes": ["Yes"],
+                                                          "positionIds": ["102"]})])
+        stamp = int(NOW.timestamp()) - 60
+        fetch.return_value = {"data": [{"timestamp": stamp, "price": 0.51, "resolution_seconds": 10800},
+                                       {"timestamp": stamp + 1, "price": 1, "resolution_seconds": 0}], "pagination": {}}
+        row, = sources.collect("polymarket-history", limit=10, lookback_days=7)
+        self.assertEqual(fetch.call_args.args[0], "https://data-api.polymarket.com/v2/prices-history")
+        self.assertEqual(fetch.call_args.args[1]["token_id"], "102")
+        self.assertEqual(row["data"]["probability"], 0.51)
+        self.assertEqual(row["data"]["resolution_seconds"], 10800)
+
     @patch.object(sources, "_get")
     def test_fred_mixes_series_and_excludes_invalid_missing_observations(self, get):
         conf = {"fred": {"DGS10": ["Treasury", "North America", "Rates", "percent", "daily"],

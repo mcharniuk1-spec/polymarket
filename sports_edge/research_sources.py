@@ -29,7 +29,7 @@ from .polymarket_client import default_ssl_context, parse_polymarket_list
 
 
 GAMMA = "https://gamma-api.polymarket.com"
-CLOB = "https://clob.polymarket.com"
+POLYMARKET_DATA = "https://data-api.polymarket.com/v2"
 KALSHI = "https://external-api.kalshi.com/trade-api/v2"
 USER_AGENT = "Polymarket research collector (github.com/mcharniuk1-spec/polymarket)"
 CONFIG = Path(__file__).resolve().parents[1] / "config" / "research-sources.json"
@@ -530,7 +530,7 @@ def _gamma_markets(max_rows: int):
             if not tag_id:
                 continue
             params = {"closed": "false", "limit": 100, "tag_id": tag_id, "include_tag": "true",
-                      "order": "volume_24hr", "ascending": "false"}
+                      "order": "volume_num", "ascending": "false"}
             rows = _page_items(f"{GAMMA}/markets/keyset", params, "markets", "next_cursor", "after_cursor", max_pages)
             for market in rows:
                 tags = _gamma_tag_slugs(market)
@@ -550,7 +550,7 @@ def _gamma_markets(max_rows: int):
 
 def _gamma_outcomes(market):
     outcomes = parse_polymarket_list(market.get("outcomes"))
-    tokens = parse_polymarket_list(market.get("clobTokenIds"))
+    tokens = parse_polymarket_list(market.get("clobTokenIds")) or parse_polymarket_list(market.get("positionIds"))
     prices = parse_polymarket_list(market.get("outcomePrices"))
     for index, outcome in enumerate(outcomes):
         if outcome:
@@ -595,23 +595,31 @@ def _gamma(source: str, limit: int, _lookback_days: int, now: datetime):
 
 def _gamma_history(source: str, limit: int, lookback_days: int, now: datetime):
     cutoff = now - timedelta(days=lookback_days)
-    fidelity = 60 if lookback_days <= 31 else 1440
+    end = int(now.timestamp())
+    start = int(cutoff.timestamp())
+    query = {"start": start, "end": end, "bucket_seconds": 10800} if lookback_days <= 15 else {
+        "interval": "max", "bucket_seconds": 43200,
+    }
     market_limit = min(16, max(2, math.ceil(limit / 50)))
 
     def market_history(category, key, market):
         for outcome, token, _ in _gamma_outcomes(market):
             if not token:
                 continue
-            payload = _json(f"{CLOB}/prices-history", {"market": token, "startTs": int(cutoff.timestamp()), "fidelity": fidelity})
-            if not isinstance(payload, dict) or not isinstance(payload.get("history"), list):
-                raise SourceError("CLOB expected price history array")
-            for item in reversed(payload["history"]):
-                price, timestamp = _probability(item.get("p")), _number(item.get("t"))
-                if price is None or timestamp is None or not cutoff.timestamp() <= timestamp <= now.timestamp():
+            payload = _json(f"{POLYMARKET_DATA}/prices-history", {"token_id": token, "limit": 10000, **query})
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                raise SourceError("Polymarket history endpoint did not return a data array")
+            if (payload.get("pagination") or {}).get("next_cursor"):
+                raise SourceError("Polymarket history exceeded the requested single-page bound")
+            for item in reversed(payload["data"]):
+                price = _probability(item.get("price"))
+                timestamp = _number(item.get("timestamp"))
+                resolution = _number(item.get("resolution_seconds"))
+                if price is None or timestamp is None or not start <= timestamp <= end or resolution == 0:
                     continue
                 yield _odds(source, "polymarket", key, outcome, price, datetime.fromtimestamp(timestamp, timezone.utc).isoformat(),
                             market["question"], _gamma_url(market), category, token_id=token,
-                            fidelity_minutes=fidelity, price_basis="venue_historical_price")
+                            resolution_seconds=resolution, price_basis="venue_historical_price")
 
     yield from _interleave(market_history(*market) for market in _gamma_markets(market_limit))
 
