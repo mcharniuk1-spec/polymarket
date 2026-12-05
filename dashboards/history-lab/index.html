@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#172725">
+  <meta name="description" content="Перевірене покриття IPO, звітності, хвилинних даних і ретроспективних моделей прогнозних ринків.">
+  <title>Polymarket · History Lab</title>
+  <link rel="icon" href="/mark.png" type="image/png">
+  <link rel="stylesheet" href="/lab.css">
+  <script defer src="/lab.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">До звіту</a>
+  <header class="masthead">
+    <a class="brand" href="#main"><span class="mark" aria-hidden="true">H</span><span>Polymarket <strong>History Lab</strong></span></a>
+    <a class="main-link" href="https://polymarket-research-dashboard.vercel.app/">Основний дашборд <span aria-hidden="true">↗</span></a>
+  </header>
+  <main id="main">
+    <section class="intro" aria-labelledby="title">
+      <div>
+        <p class="kicker">Історичні дослідження</p>
+        <h1 id="title">Ринки в часі</h1>
+        <p>Від дебюту компаній на біржі до хвилинних рухів прогнозних ринків. Переглядайте первинні джерела, фактичне покриття й тести моделей.</p>
+      </div>
+      <aside class="receipt" aria-label="Стан даних">
+        <p class="kicker">ЗНІМОК ДАНИХ</p>
+        <p id="snapshot-time" role="status">Завантаження…</p>
+        <a href="/data.json" download>Завантажити зведення JSON <span aria-hidden="true">↓</span></a>
+      </aside>
+    </section>
+    <nav class="tabs" aria-label="Розділи звіту">
+      <a href="#ipo">Лістинги та IPO</a>
+      <a href="#filings">Звітність</a>
+      <a href="#minute">Хвилинні дані</a>
+      <a href="#models">Тести моделей</a>
+    </nav>
+    <div id="status" class="notice" role="status" hidden></div>
+    <div id="metrics" class="metrics" aria-label="Основні показники"></div>
+    <section class="panel" id="ipo" aria-labelledby="ipo-title">
+      <header class="section-head"><div class="section-title"><p class="kicker">АКЦІЇ</p><h2 id="ipo-title">Лістинги та IPO</h2><p id="ipo-method"></p></div>
+        <label class="control" for="region">Регіон<select id="region"><option value="">Усі регіони</option></select></label>
+      </header>
+      <div id="ipo-table"></div>
+      <div id="ipo-notes" class="notes"></div>
+    </section>
+    <section class="panel" id="filings" aria-labelledby="filings-title">
+      <header class="section-head"><div class="section-title"><p class="kicker">ФІНАНСОВІ ЗВІТИ</p><h2 id="filings-title">Відкриті джерела звітності</h2><p id="filing-method"></p></div></header>
+      <div id="filing-table"></div>
+      <details class="evidence"><summary>Фактичні значення зі звітів</summary><div id="filing-examples"></div></details>
+      <div id="filing-notes" class="notes"></div>
+    </section>
+    <section class="panel" id="minute" aria-labelledby="minute-title">
+      <header class="section-head"><div class="section-title"><p class="kicker">РИНКИ ПРОГНОЗІВ</p><h2 id="minute-title">Хвилинні спостереження</h2><p id="minute-method"></p></div>
+        <label class="control" for="venue">Платформа<select id="venue"><option value="">Обидві платформи</option></select></label>
+      </header>
+      <div id="venue-metrics" class="venue-metrics"></div>
+      <div id="minute-table"></div>
+      <div id="minute-notes" class="notes"></div>
+    </section>
+    <section class="panel" id="models" aria-labelledby="model-title">
+      <header class="section-head">
+        <div class="section-title"><p class="kicker">ВАЛІДАЦІЯ</p><h2 id="model-title">Результати моделей</h2><p>Порівняння на пізніших спостереженнях, відкладених до тесту. Менші значення помилки кращі.</p></div>
+      </header>
+      <h3>Імовірність результату контракту</h3>
+      <div id="settlement-chart"></div>
+      <div id="settlement-table"></div>
+      <h3>Ціна в наступну хвилину</h3>
+      <div id="intraday-table"></div>
+      <h3>Додаткові перевірки</h3>
+      <div id="other-table"></div>
+      <div id="model-notes" class="notes"></div>
+    </section>
+    <footer><span>Polymarket History Lab</span><span>Історичне моделювання та паперові прогнози</span></footer>
+  </main>
+</body>
+</html>

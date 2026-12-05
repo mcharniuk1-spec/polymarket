@@ -119,3 +119,26 @@ python -m sports_edge.research publish
 The archive catalog publishes only counts and date ranges. Programmatic filings coverage depends on the available regulator or issuer source and its access terms. Historical price and filing completeness is measured separately for each provider.
 
 The [reports workflow](.github/workflows/research-reports.yml) refreshes central-bank and banking data on weekdays, World Bank and curated company metrics on Mondays, and the internal US price watchlist after regular weekday trading sessions. Its manual OpenAI probe checks the project model using the encrypted Actions secret. Public API responses omit raw keys and private US bar series. When served on loopback, the owner's company reports can use stored internal GetMarketHistory bars. The raw series stays in the internal PostgreSQL schema and the optional compressed local archive. [Provider data license](https://getmarkethistory.com/docs/terms)
+
+## History Lab
+
+[History Lab](https://polymarket-history-lab.vercel.app/) is a separate static Vercel project. It publishes the verified IPO cohort, open issuer reports, observed minute windows, and chronological model comparisons. Site files are in `dashboards/history-lab/`. The public snapshot contains coverage, citations and validation metrics. It is generated for each release and runs without a database connection on Vercel.
+
+```sh
+PYTHONPATH=. python scripts/collect_history_lab.py ipo \
+  --archive /path/to/ipo --summary /path/to/ipo-summary.json
+PYTHONPATH=. python scripts/collect_history_lab.py filings \
+  --archive /path/to/filings --summary /path/to/filings-summary.json
+python -m sports_edge.research_minute_history \
+  --archive /path/to/minute --summary /path/to/minute-summary.json
+python -m sports_edge.research_history_lab \
+  --minute-archive /path/to/minute --output /path/to/models.json
+python scripts/build_history_lab_snapshot.py \
+  --ipo /path/to/ipo-summary.json --filings /path/to/filings-summary.json \
+  --minute /path/to/minute-summary.json --minute-archive /path/to/minute --models /path/to/models.json \
+  --output dashboards/history-lab/data.json
+```
+
+The model runner uses the existing research database connection in a read-only transaction. Exact 60-second coverage is independent of venue and quote basis. The quote test requires consecutive available data, an earlier fitting period, and a later evaluation against an unchanged-price benchmark. Settlement validation continues to require independently verified outcomes.
+
+The [minute evidence workflow](.github/workflows/history-lab-minute.yml) uses public venue endpoints. Its standard artifact contains coverage and aggregate validation statistics. Supply the optional public PEM certificate as base64 to receive an authenticated encrypted archive for local decryption. Retention in the existing research database depends on the configured size guard. Raw IPO bars remain on the device under provider terms. Primary sources include [Taiwan Stock Exchange](https://openapi.twse.com.tw/), [Companies House](https://download.companieshouse.gov.uk/en_accountsdata.html), [XBRL International’s ESEF filings archive](https://filings.xbrl.org/) and issuer investor-relations releases.

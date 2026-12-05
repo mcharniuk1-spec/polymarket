@@ -106,6 +106,7 @@ def read_public(url, params=None):
             status = reply.status
             body = reply.read(MAX_DOCUMENT_BYTES + 1)
     except HTTPError as exc:
+        exc.close()
         raise PublicReadError(exc.code, "upstream_http") from exc
     except (TimeoutError, URLError, OSError) as exc:
         reason = exc.reason if isinstance(exc, URLError) else exc

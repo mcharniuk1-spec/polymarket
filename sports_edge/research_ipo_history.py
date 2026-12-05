@@ -274,6 +274,7 @@ def _get_us_preview(endpoint, query):
                 raise sources.SourceError("Market History preview did not confirm the requested feed")
             return response.read(128_001)
     except HTTPError as exc:
+        exc.close()
         raise sources.SourceError(f"Market History preview HTTP {exc.code}") from exc
     except (URLError, TimeoutError, OSError) as exc:
         raise sources.SourceError("Market History preview request failed") from exc
