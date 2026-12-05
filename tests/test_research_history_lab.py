@@ -9,6 +9,7 @@ class MinuteValidationTests(TestCase):
         start = datetime(2026, 12, 5, tzinfo=timezone.utc)
         return {"kind": "odds", "observed_at": (start + timedelta(minutes=minute)).isoformat(),
                 "data": {"market_source": "kalshi", "market_key": market, "outcome": "Yes",
+                         "available_at": (start + timedelta(minutes=minute+1)).isoformat(),
                          "resolution_seconds": seconds, "price_basis": "close", "probability": value}}
 
     def test_requires_consecutive_exact_buckets_and_preserves_no_trade_gap(self):

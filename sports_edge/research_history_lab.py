@@ -26,6 +26,7 @@ def minute_validation(rows) -> dict:
     """Compare a fitted change model to persistence, with exact consecutive candles."""
     groups = defaultdict(dict)
     rejected = defaultdict(set)
+    delayed = defaultdict(set)
     conflicted = set()
     minute = timedelta(minutes=1)
     for row in rows:
@@ -44,6 +45,10 @@ def minute_validation(rows) -> dict:
             rejected[venue].add((market,stamp,data.get("outcome")))
             continue
         if stamp.second or stamp.microsecond:
+            continue
+        available = _timestamp(data.get("available_at"))
+        if not available or not stamp <= available <= stamp + minute:
+            delayed[venue].add((market,stamp,data.get("outcome")))
             continue
         group = (venue, str(basis), market, data.get("outcome"))
         points = groups[group]
@@ -87,7 +92,8 @@ def minute_validation(rows) -> dict:
             })
         output.append(result)
     return {"rows": output, "unverified_frequency_rows": {venue: len(rows) for venue, rows in rejected.items()},
-            "method": "Three consecutive verified 60-second closes form a sample. An earlier time block fits one damped AR change coefficient. Boundary-crossing targets are purged. The final block compares absolute error with unchanged price, independently for each venue and quote basis. Repeated observations of one contract are dependent."}
+            "unverified_availability_rows": {venue: len(rows) for venue, rows in delayed.items()},
+            "method": "Three consecutive verified 60-second closes form a sample. A forecast is issued one minute after the input timestamp. An earlier block fits one damped AR change coefficient. Boundary-crossing targets are purged. The final block compares absolute error with unchanged price by venue and quote basis. Observations of one contract are dependent."}
 
 
 def _model_snapshot(now):

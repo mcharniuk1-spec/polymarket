@@ -11,6 +11,7 @@ import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 from statistics import median
 from urllib.error import HTTPError, URLError
@@ -193,33 +194,41 @@ def _gamma_markets(reader, limit):
 
 def _kalshi_markets(reader, limit, *, archive=False):
     endpoint = f"{api.KALSHI}/{'historical/' if archive else ''}markets"
-    params = {"series_ticker": "KXCPI", "limit": min(40, limit * 5)}
-    if not archive:
-        params["status"] = "open"
-    rows = _items(reader(endpoint, params), "markets")
-    result = []
+    cohorts = (("KXGOVTSHUTDOWN", "politics"), ("KXCPI", "macroeconomics"),
+               ("KXINX", "stocks_trade"), ("KXFEDDECISION", "macroeconomics"))
+    series = cohorts[:limit] if archive else (("KXCPI", "macroeconomics"),)
+    groups = []
     seen = set()
-    for row in rows:
-        key, title, event = row.get("ticker"), row.get("title"), row.get("event_ticker")
-        if (not isinstance(key, str) or not TICKER.fullmatch(key) or key in seen or not isinstance(title, str) or not title
-                or row.get("mve_selected_legs") or row.get("is_provisional")):
-            continue
-        opened, closed = _ts(row.get("open_time")), _ts(row.get("close_time"))
+    for series_ticker, category in series:
+        params = {"series_ticker": series_ticker, "limit": 35 if archive else min(40, limit * 5)}
+        if not archive:
+            params["status"] = "open"
+        rows = _items(reader(endpoint, params), "markets")
         if archive:
-            settled = _ts(row.get("settlement_ts"))
-            if not (opened and closed and settled and opened < closed <= settled):
+            rows.sort(key=lambda row: (-(api._number(row.get("volume_fp")) or api._number(row.get("volume")) or 0),
+                                       str(row.get("ticker") or "")))
+        result = []
+        for row in rows:
+            key, title, event = row.get("ticker"), row.get("title"), row.get("event_ticker")
+            if (not isinstance(key, str) or not TICKER.fullmatch(key) or key in seen or not isinstance(title, str) or not title
+                    or row.get("mve_selected_legs") or row.get("is_provisional")):
                 continue
-            occurrence = _ts(row.get("occurrence_datetime"))
-            closed = min(closed, occurrence) if occurrence and occurrence > opened else closed
-        elif str(row.get("status", "")).casefold() not in {"active", "open", "trading"}:
-            continue
-        url = f"https://kalshi.com/markets/kxcpi/{quote(event.lower(), safe='')}" if isinstance(event, str) and event else ""
-        seen.add(key)
-        result.append(Market("kalshi", key, title[:300], "macroeconomics", url, opened_at=opened, closed_at=closed))
-        if len(result) == limit:
-            break
-    return result
-
+            opened, closed = _ts(row.get("open_time")), _ts(row.get("close_time"))
+            if archive:
+                settled = _ts(row.get("settlement_ts"))
+                if not (opened and closed and settled and opened < closed <= settled):
+                    continue
+                occurrence = _ts(row.get("occurrence_datetime"))
+                closed = min(closed, occurrence) if occurrence and occurrence > opened else closed
+            elif str(row.get("status", "")).casefold() not in {"active", "open", "trading"}:
+                continue
+            url = f"https://kalshi.com/markets/{series_ticker.lower()}/{quote(event.lower(), safe='')}" if isinstance(event, str) and event else ""
+            seen.add(key)
+            result.append(Market("kalshi", key, title[:300], category, url, opened_at=opened, closed_at=closed))
+            if len(result) == limit:
+                break
+        groups.append(result)
+    return list(islice(api._interleave(groups), limit))
 
 def _polymarket_rows(reader, window):
     token = window.market.token
@@ -328,6 +337,7 @@ def _window_summary(window, points, count, pages, continuation, rejected, retain
         "market_source": window.market.venue, "category": window.market.category,
         "title": window.market.title, "url": window.market.url, "provider_endpoint": window.endpoint,
         "source_documentation": PROVIDERS[window.provider][1], "http_status": 200,
+        "catalog_selection": "bounded_archive_list_ranked_by_provider_total_volume" if window.provider == "kalshi-archive" else "scoped_live_sample",
         "status": "incomplete_pagination" if continuation else "sparse" if points and occupied < expected else "observed" if points else "empty",
         "requested_start": _iso(window.start), "requested_end": _iso(window.end),
         "requested_resolution_seconds": SECOND, "response_pages": pages, "provider_continuation": continuation,

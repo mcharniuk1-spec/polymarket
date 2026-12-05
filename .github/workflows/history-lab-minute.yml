@@ -8,6 +8,10 @@ on:
         type: choice
         options: ['180', '360', '720']
         default: '360'
+      archive_certificate:
+        description: Optional base64 of a public PEM certificate for private archive delivery
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -44,6 +48,23 @@ jobs:
             --base-models "$RUNNER_TEMP/history-lab/base-models.json" \
             --minute-archive "$RUNNER_TEMP/history-lab/private" \
             --output "$RUNNER_TEMP/history-lab/evidence/minute-models.json"
+      - name: Seal the optional local archive
+        if: inputs.archive_certificate != ''
+        env:
+          ARCHIVE_CERTIFICATE: ${{ inputs.archive_certificate }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/history-lab"
+          if [[ ! -d "$work/private/prediction" ]]; then
+            echo '::warning::No archives were produced for local delivery.'
+            exit 0
+          fi
+          printf '%s' "$ARCHIVE_CERTIFICATE" | base64 --decode > "$work/receiver.crt"
+          openssl x509 -in "$work/receiver.crt" -noout
+          tar -czf "$work/minute.tar.gz" -C "$work/private" prediction
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER \
+            -in "$work/minute.tar.gz" -out "$work/evidence/minute-archive.cms" "$work/receiver.crt"
       - name: Save coverage and model statistics
         uses: actions/upload-artifact@v4
         with:

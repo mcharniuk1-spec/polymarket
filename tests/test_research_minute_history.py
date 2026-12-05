@@ -96,6 +96,23 @@ class MinuteHistoryTests(unittest.TestCase):
         self.assertEqual([point.stamp for point in points], [END])
         self.assertEqual(rejected, {"ambiguous_timestamp": 1})
 
+    def test_archive_catalog_samples_the_highest_volume_contract_in_each_scope(self):
+        def read(url, data):
+            self.assertTrue(url.endswith("/historical/markets"))
+            series = data["series_ticker"]
+            return {"markets": [
+                {"ticker": f"{series}-LOW", "title": "Low volume", "event_ticker": f"{series}-EVENT",
+                 "open_time": history._iso(START), "close_time": history._iso(END),
+                 "settlement_ts": history._iso(END + 60), "volume_fp": "50"},
+                {"ticker": f"{series}-HIGH", "title": "High volume", "event_ticker": f"{series}-EVENT",
+                 "open_time": history._iso(START), "close_time": history._iso(END),
+                 "settlement_ts": history._iso(END + 60), "volume_fp": "1000"},
+            ]}
+        markets = history._kalshi_markets(read, 3, archive=True)
+        self.assertEqual([(row.key, row.category) for row in markets], [
+            ("KXGOVTSHUTDOWN-HIGH", "politics"), ("KXCPI-HIGH", "macroeconomics"), ("KXINX-HIGH", "stocks_trade"),
+        ])
+
     def test_blocked_upstream_is_not_retried_and_successful_lane_writes_gzip(self):
         dashboard = {"prediction": {"markets": [
             {"key": market.key, "source": market.venue, "category": market.category, "url": market.url,
