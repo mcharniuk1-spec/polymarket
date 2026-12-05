@@ -13,7 +13,7 @@ The active scope is macroeconomics, politics, stocks and trade. The engine consu
 - **Reports** compares source-dated indicators for Ukraine and its peers, central-bank and commercial rates, funding flows, public issuer financial statements, estimated valuation sensitivities and chronological strategy tests.
 - **Insights** puts each observed fact next to its interpretation, links the evidence and opens related research charts. Each of the three main chapters starts with a brief from the latest completed observations.
 - **Research assistant** answers questions from the published research snapshot and returns market, evidence and dashboard links.
-- **Paper research** remains available at `/paper`. The research dashboard opens at `/` and `/research`.
+- **Zeta paper research** shows all reviewed in-scope contracts, the virtual portfolio, current coverage, and time-aligned evidence at `/betting`. Hourly outcomes are at `/betting/slots`. The interactive Graphify-compatible evidence graph is at `/betting/knowledge`. The original paper sandbox is at `/paper`.
 
 The **Context Agent** supplies the news and disclosure context. The **Data Agent** supplies observations, coverage and financial metrics. The **Decision Agent** supplies research interpretations, scenario comparisons and paper-only evaluation.
 
@@ -119,6 +119,16 @@ python -m sports_edge.research publish
 The archive catalog publishes only counts and date ranges. Programmatic filings coverage depends on the available regulator or issuer source and its access terms. Historical price and filing completeness is measured separately for each provider.
 
 The [reports workflow](.github/workflows/research-reports.yml) refreshes central-bank and banking data on weekdays, World Bank and curated company metrics on Mondays, and the internal US price watchlist after regular weekday trading sessions. Its manual OpenAI probe checks the project model using the encrypted Actions secret. Public API responses omit raw keys and private US bar series. When served on loopback, the owner's company reports can use stored internal GetMarketHistory bars. The raw series stays in the internal PostgreSQL schema and the optional compressed local archive. [Provider data license](https://getmarkethistory.com/docs/terms)
+
+## Zeta hourly research
+
+[Zeta Hourly Paper Research](https://github.com/mcharniuk1-spec/polymarket/actions/workflows/research-zeta.yml) is scheduled at minute 23 UTC each hour. Each slot reads the existing Supabase observation history within a read-only transaction and collects fresh public prediction and news data. The dashboard identifies source outages and thin market or news samples. The workflow publishes a separate, bounded public snapshot and virtual ledger to the `zeta-state` branch. It checks the prior ledger digest and rejects duplicate slots. Breaking the news stream, paper ledger, or equity-directory refresh does not change the main research snapshot.
+
+The [paper ledger](https://polymarket-research-dashboard.vercel.app/betting) starts with $100 in virtual cash and evaluates fixed $0.50 entries. It reports eligible and approved fractions against all unique in-scope contracts reviewed. Entry gates require a model that qualifies for use, timely source evidence, a valid quote and positive estimated edge after cost allowances. Budget, open exposure and related-event limits can lower the approved fraction. The simulator reconciles payouts against official venue settlements. No funding, wallet or venue execution is needed.
+
+[Betting slots](https://polymarket-research-dashboard.vercel.app/betting/slots) show reviewed contracts, matching headlines, approvals, settlements and rolling hourly trends. The page measures news in three ways: unique source items, articles with a verifiable evidence clock, and articles matched to a contract. The model benchmark compares Brier score and log loss against the same-contract venue probability on chronologically held-out settlements. The prospective sample is kept separate. The news ablation tests whether time-qualified headlines improve the same baseline. The graph exposes the basis, sample and source of an association wherever available. Node size follows reported volume or liquidity within one venue and basis. Evidence links carry their own qualification.
+
+The [evidence graph](https://polymarket-research-dashboard.vercel.app/betting/knowledge) is a bounded NetworkX node-link projection for Graphify. Public filing metadata and public platform profiles are independent cohorts. When supplied by the venue, marked position value describes public positions valued at observation time. A directory count measures publisher-listed securities, which can include share classes, funds and other security types. Price history, available listing dates and financial statements have their own coverage. The listing catalog is available at `/api/research?view=zeta-universe`. Country history and indicator definitions are available in [Global Reports](https://polymarket-research-dashboard.vercel.app/research/reports).
 
 ## History Lab
 

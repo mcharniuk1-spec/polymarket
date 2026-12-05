@@ -109,19 +109,30 @@ jobs:
             python -m sports_edge.research refresh --source sec-fundamentals --source sec-form4 --source issuer-annual-statements --limit 40 --lookback-days 730
             exit
           fi
+          scheduled_refresh() {
+            local output status=0
+            output=$(python -m sports_edge.research refresh "$@" 2>&1) || status=$?
+            printf '%s\n' "$output"
+            if [[ "$status" == 2 && "$output" == "Research refresh skipped above the configured ${RESEARCH_MAX_DATABASE_MB} MiB database budget." ]]; then
+              echo '::warning::Supabase ingestion paused at its configured capacity. Zeta collects new public observations independently.'
+              printf 'Raw Supabase ingestion paused at the configured %s MiB budget.\n' "$RESEARCH_MAX_DATABASE_MB" >> "$GITHUB_STEP_SUMMARY"
+              return 0
+            fi
+            return "$status"
+          }
           case "$RESEARCH_SCHEDULE" in
             '7 * * * *')
-              python -m sports_edge.research refresh --source polymarket --source kalshi --limit 120 --lookback-days 1
+              scheduled_refresh --source polymarket --source kalshi --limit 120 --lookback-days 1
               ;;
             '13 */3 * * *')
-              python -m sports_edge.research refresh --domain news --source polymarket-history --limit 90 --lookback-days 14
+              scheduled_refresh --domain news --source polymarket-history --limit 90 --lookback-days 14
               ;;
             *)
               price_sources=()
               if [[ "$RESEARCH_ALLOW_YAHOO" == 1 ]]; then
                 price_sources=(--source benchmark-bars --source equity-watchlist)
               fi
-              python -m sports_edge.research refresh --source fred --source world-bank --source nasdaq-trader --source sp500-membership --source europe-listings --source twse-listings --source jpx-listings --source hkex-listings --source twse-bars "${price_sources[@]}" --source us-house-filings --source sec-form4 --source sec-fundamentals --source issuer-annual-statements --source kalshi-resolved --limit 5000 --lookback-days 730
-              python -m sports_edge.research refresh --source polymarket-history --limit 3500 --lookback-days 90
+              scheduled_refresh --source fred --source world-bank --source nasdaq-trader --source sp500-membership --source europe-listings --source twse-listings --source twse-bars "${price_sources[@]}" --source us-house-filings --source sec-form4 --source sec-fundamentals --source issuer-annual-statements --source kalshi-resolved --limit 5000 --lookback-days 730
+              scheduled_refresh --source polymarket-history --limit 3500 --lookback-days 90
               ;;
           esac

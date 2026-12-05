@@ -344,7 +344,7 @@ def _nasdaq(source: str, limit: int, _lookback_days: int, now: datetime):
             key = f"{exchange}:{symbol}"
             rows.append(_row("quantitative", source, "instrument", key, now.date().isoformat(), symbol=symbol,
                              name=name, exchange=exchange, region="North America", country="US", currency="USD",
-                             etf=item.get("ETF") == "Y", url=endpoint))
+                             etf=item.get("ETF") == "Y", market_tier=item.get("Market Category"), url=endpoint))
         streams.append(rows)
     yield from islice(_interleave(streams), limit)
 
@@ -454,10 +454,19 @@ def _twse(source: str, limit: int, _lookback_days: int, now: datetime):
         raise SourceError("TWSE listed company response has unexpected columns")
     for item in rows[:limit]:
         symbol = item["公司代號"]
+        listing_date = None
+        if match := re.fullmatch(r"(\d{3,4})[./-]?(\d{2})[./-]?(\d{2})", str(item.get("上市日期") or "").strip()):
+            year, month, day = map(int, match.groups())
+            try:
+                listed = datetime(year if year >= 1900 else year + 1911, month, day).date()
+                if listed <= now.date():
+                    listing_date = listed.isoformat()
+            except ValueError:
+                pass
         yield _row("quantitative", source, "instrument", f"XTAI:{symbol}", now.date().isoformat(),
                    symbol=symbol, name=item["公司名稱"], aliases=[item["公司簡稱"], item.get("英文簡稱", "")],
                    chief_executive=item.get("總經理"), chair=item.get("董事長"), sector=f"TWSE:{item['產業別']}",
-                   exchange="XTAI", country="TW", currency="TWD", region="Asia", url=endpoint)
+                   exchange="XTAI", country="TW", currency="TWD", region="Asia", listing_date=listing_date, url=endpoint)
 
 
 def _sp500(source: str, limit: int, _lookback_days: int, now: datetime):
@@ -631,6 +640,8 @@ def _gamma(source: str, limit: int, _lookback_days: int, now: datetime):
                    volume_24h=_number(market.get("volume24hr")), liquidity=_number(market.get("liquidityNum")),
                    best_bid=_probability(market.get("bestBid")), best_ask=_probability(market.get("bestAsk")),
                    status="active" if market.get("active") else "open", rules=market.get("description"),
+                   accepting_orders=market.get("acceptingOrders") is True,
+                   complement_verified=market.get("enableOrderBook") is True and [label.lower() for label, _, _ in outcomes] == ["yes", "no"],
                    outcomes=[{"outcome": label, "token_id": token, "probability": price} for label, token, price in outcomes],
                    provider_updated_at=market.get("updatedAt"), price_basis="venue_outcome_price")
         for label, token, price in outcomes:
@@ -711,7 +722,10 @@ def _kalshi(source: str, limit: int, lookback_days: int, now: datetime):
                 yield _row("prediction", source, "market", key, observed_at, title=title, url=url, probability=price,
                            outcome="Yes", category=category, event_ticker=event_ticker, series_ticker=item["ticker"],
                            volume_24h=_number(market.get("volume_24h_fp")), liquidity=_number(market.get("liquidity_dollars")),
-                           best_bid=bid, best_ask=ask, status=market.get("status"), predicted_close=market.get("close_time"),
+                           best_bid=bid, best_ask=ask,
+                           no_bid=_probability(market.get("no_bid_dollars")), no_ask=_probability(market.get("no_ask_dollars")),
+                           yes_ask_size=_number(market.get("yes_ask_size_fp")), no_ask_size=_number(market.get("no_ask_size_fp")),
+                           status=market.get("status"), predicted_close=market.get("close_time"),
                            rules=market.get("rules_primary"), price_basis=price_basis if price is not None else None)
                 if price is not None:
                     yield _odds(source, source, key, "Yes", price, observed_at, title, url, category, price_basis=price_basis)

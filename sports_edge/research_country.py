@@ -524,14 +524,14 @@ def major_economies(indexed, metadata, today: date) -> dict:
     return {"year": year, "rows": result}
 
 
-def country_report(rows, as_of: datetime | date, *, country_code: str | None = None) -> dict:
+def country_report(rows, as_of: datetime | date, *, country_code: str | None = None, focus_codes=()) -> dict:
     """Build country profiles with a bounded dashboard view and aligned Ukrainian comparators."""
     today = as_of.date() if isinstance(as_of, datetime) else as_of
     indexed, place_metadata = _index_points(rows, today)
     countries = _coverage_order({code: record.get("region") or "" for code, record in place_metadata.items()})
     index = [{**place_metadata[code], "name": place_metadata[code].get("name") or code,
               "indicator_count": len({indicator for indicator, _ in indexed[code]})} for code in countries]
-    codes = [country_code.upper()] if country_code else countries[:PROFILE_LIMIT]
+    codes = [country_code.upper()] if country_code else list(focus_codes) or countries[:PROFILE_LIMIT]
     selected = set(codes)
     profiles = []
     for geographic in index:

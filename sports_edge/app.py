@@ -30,6 +30,11 @@ RESEARCH_STATIC = {
     "/research": ("research.html", "text/html; charset=utf-8"),
     "/research/reports": ("research.html", "text/html; charset=utf-8"),
     "/research/insights": ("research.html", "text/html; charset=utf-8"),
+    "/betting": ("zeta.html", "text/html; charset=utf-8"),
+    "/betting/slots": ("zeta.html", "text/html; charset=utf-8"),
+    "/betting/knowledge": ("zeta.html", "text/html; charset=utf-8"),
+    "/zeta.js": ("zeta.js", "application/javascript; charset=utf-8"),
+    "/zeta.css": ("zeta.css", "text/css; charset=utf-8"),
     "/research-briefing.js": ("research-briefing.js", "application/javascript; charset=utf-8"),
     "/paper": ("index.html", "text/html; charset=utf-8"),
     "/research.js": ("research.js", "application/javascript; charset=utf-8"),
@@ -126,6 +131,11 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self._send_json({"status": "invalid_country"}, 400)
         if route == "/api/research":
+            view = parse_qs(parsed.query).get("view")
+            if view in (["zeta"], ["zeta-universe"]):
+                from .research_zeta import read_public_snapshot
+
+                return self._send_json(read_public_snapshot(listings=view == ["zeta-universe"]))
             return self._send_json(research_dashboard_payload(summary=True))
         if route == "/styles.css":
             return self._send_file(WEB_DIR / "styles.css", "text/css; charset=utf-8")

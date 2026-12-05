@@ -628,7 +628,7 @@ def _quantitative_forecasts(rows: list[dict], as_of: datetime) -> dict:
     }
 
 
-def learning_payload(rows: Iterable[dict], as_of: datetime) -> dict:
+def learning_payload(rows: Iterable[dict], as_of: datetime, *, include_parameters: bool = False) -> dict:
     """Fit and evaluate on point-in-time records. Output forecasts are research-only."""
     if as_of.tzinfo is None:
         raise ValueError("as_of requires a timezone")
@@ -648,6 +648,8 @@ def learning_payload(rows: Iterable[dict], as_of: datetime) -> dict:
             "horizon_hours": 24, "quote_window_hours": 6, "training": training, "validation": validation,
             "news_addon": news_addon, "calibration": calibration, "venue_calibration": venue_calibration,
             "forecasts": _active_forecasts(records, models, news, as_of),
+            **({"parameters": {venue: {key: model[key] for key in ("price_weights", "news_weights", "improved", "scheduled")}
+                               for venue, model in models.items()}} if include_parameters else {}),
         },
         "quantitative": _quantitative_forecasts(records, as_of),
     }

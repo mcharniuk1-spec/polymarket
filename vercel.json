@@ -10,6 +10,26 @@
       "destination": "/web/index.html"
     },
     {
+      "source": "/betting",
+      "destination": "/web/zeta.html"
+    },
+    {
+      "source": "/betting/slots",
+      "destination": "/web/zeta.html"
+    },
+    {
+      "source": "/betting/knowledge",
+      "destination": "/web/zeta.html"
+    },
+    {
+      "source": "/zeta.js",
+      "destination": "/web/zeta.js"
+    },
+    {
+      "source": "/zeta.css",
+      "destination": "/web/zeta.css"
+    },
+    {
       "source": "/favicon.ico",
       "destination": "/web/favicon.svg"
     },

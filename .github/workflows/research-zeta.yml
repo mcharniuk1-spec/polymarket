@@ -1,0 +1,100 @@
+name: Zeta Hourly Paper Research
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zeta-paper-research
+  cancel-in-progress: false
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    outputs:
+      published_slot: ${{ steps.run.outputs.published_slot }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'psycopg[binary]==3.2.9'
+      - name: Load prior virtual ledger
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/zeta-prior.json"
+          if git ls-remote --exit-code origin refs/heads/zeta-state >/dev/null; then
+            git fetch --no-tags origin refs/heads/zeta-state
+            git show FETCH_HEAD:state.json > "$prior"
+            test -s "$prior"
+            if git cat-file -e FETCH_HEAD:listings.json 2>/dev/null; then
+              git show FETCH_HEAD:listings.json > "$RUNNER_TEMP/zeta-listing-prior.json"
+            fi
+          else
+            code=$?
+            test "$code" -eq 2
+            touch "$prior"
+          fi
+      - name: Analyze sources and simulate a slot
+        id: run
+        env:
+          RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          python -m sports_edge.research_zeta --output "$RUNNER_TEMP/zeta" --prior "$RUNNER_TEMP/zeta-prior.json" \
+            --listing-prior "$RUNNER_TEMP/zeta-listing-prior.json" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [[ -s "$RUNNER_TEMP/zeta/zeta.json" ]]; then
+            echo "published_slot=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.run.outputs.published_slot == 'true'
+        with:
+          name: zeta-hourly-snapshot
+          path: ${{ runner.temp }}/zeta
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: analyze
+    if: needs.analyze.outputs.published_slot == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: zeta-hourly-snapshot
+          path: ${{ runner.temp }}/zeta
+      - name: Append the checked public state
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/zeta"
+          jq -e '.schema == 1 and .paper_only == true and (.slots | length > 0)' "$src/zeta.json" >/dev/null
+          jq -e '.schema == 1 and .paper_only == true and (.ledger | type == "array")' "$src/state.json" >/dev/null
+          jq -e '.schema == 1 and (.rows | type == "array")' "$src/listings.json" >/dev/null
+          prior="$(cat "$src/prior.sha256")"
+          if git ls-remote --exit-code origin refs/heads/zeta-state >/dev/null; then
+            git fetch --no-tags origin refs/heads/zeta-state
+            git switch --detach FETCH_HEAD
+            test -s state.json
+            test "$prior" = "$(sha256sum state.json | cut -d' ' -f1)"
+          else
+            code=$?
+            test "$code" -eq 2
+            test "$prior" = empty
+            git switch --orphan zeta-state
+          fi
+          cp "$src/zeta.json" "$src/state.json" "$src/listings.json" .
+          git add -- zeta.json state.json listings.json
+          git -c user.name='Zeta Research' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Zeta paper snapshot $GITHUB_RUN_ID"
+          git push origin HEAD:refs/heads/zeta-state

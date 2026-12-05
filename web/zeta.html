@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Zeta · Paper Research</title>
+    <meta name="color-scheme" content="dark">
+    <link rel="icon" href="/favicon.ico" type="image/svg+xml">
+    <link rel="stylesheet" href="/zeta.css">
+    <script defer src="/zeta.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="top">
+      <div class="frame bar">
+        <a class="logo" href="/betting" aria-label="Zeta paper dashboard"><span class="logo-mark" aria-hidden="true">Z</span> Zeta</a>
+        <nav class="tabs" aria-label="Zeta dashboards">
+          <a data-page="portfolio" href="/betting">Portfolio</a>
+          <a data-page="slots" href="/betting/slots">Time slots</a>
+          <a data-page="knowledge" href="/betting/knowledge">Evidence graph</a>
+        </nav>
+        <a class="research-link" href="/research">Research <span aria-hidden="true">↗</span></a>
+      </div>
+    </header>
+
+    <main id="main" class="frame">
+      <header class="intro">
+        <div>
+          <span class="label">Paper simulation</span>
+          <h1 id="page-title">Zeta portfolio</h1>
+          <p id="page-description">Follow the virtual bankroll, the latest screening batch, and simulated positions.</p>
+        </div>
+        <div class="snapshot">
+          <div class="statusline"><span id="status-led" class="led" aria-hidden="true"></span><strong id="snapshot-status">Loading snapshot</strong></div>
+          <p id="snapshot-date" class="caption"></p>
+          <button id="refresh-zeta" type="button" class="button secondary">Refresh view</button>
+        </div>
+      </header>
+      <p class="notice" id="zeta-notice" role="status" hidden></p>
+
+      <section id="portfolio" class="page" aria-label="Portfolio">
+        <div id="portfolio-summary" class="metrics" aria-label="Portfolio balances"></div>
+        <div class="layout">
+          <section class="panel" aria-labelledby="gate-title">
+            <div class="section-head"><div><h2 id="gate-title">Batch screening</h2><p id="batch-date" class="caption"></p></div><a href="/betting/slots" class="text-link">View time slots <span aria-hidden="true">↗</span></a></div>
+            <div id="batch-metrics" class="inline-metrics"></div>
+            <div id="gate-list"></div>
+            <details class="reveal"><summary>Screening and exposure limits</summary><div id="policy-limits"></div></details>
+          </section>
+          <section class="panel" aria-labelledby="performance-title">
+            <div class="section-head"><h2 id="performance-title">Paper performance</h2></div>
+            <div id="performance-metrics" class="inline-metrics"></div>
+            <div id="portfolio-chart"></div>
+          </section>
+        </div>
+        <section class="panel" aria-labelledby="positions-title">
+          <div class="section-head"><div><h2 id="positions-title">Simulated positions</h2><p class="caption" id="position-summary"></p></div></div>
+          <div id="positions-table"></div>
+          <details class="reveal"><summary>Recent settlements</summary><div id="settlements-table"></div></details>
+        </section>
+        <section class="panel" aria-labelledby="decision-title">
+          <div class="section-head"><div><h2 id="decision-title">Latest decisions</h2><p class="caption">Screened contracts and recorded evidence</p></div><div class="controls" id="decision-controls"></div></div>
+          <div id="decisions-table"></div>
+          <div id="decision-detail" hidden></div>
+        </section>
+        <section class="panel" aria-labelledby="benchmark-title">
+          <div class="section-head"><div><h2 id="benchmark-title">Research benchmarks</h2><p class="caption">Evaluation results and sample sizes from the research snapshot</p></div></div>
+          <div id="benchmarks-table"></div>
+          <details class="reveal"><summary>Training and calibration</summary><div id="training-metrics"></div><div id="calibration-table"></div></details>
+          <details class="reveal"><summary>Fitted model coefficients</summary><div id="coefficient-table"></div></details>
+        </section>
+        <section class="panel" aria-labelledby="audit-title">
+          <div class="section-head"><div><h2 id="audit-title">Evidence coverage</h2><p class="caption">Public sources and observations in this snapshot</p></div></div>
+          <div id="coverage-audit-metrics"></div>
+          <div class="layout">
+            <section aria-labelledby="trends-title"><div class="section-head"><h3 id="trends-title">Source trends</h3><div id="audit-trend-picker" class="controls"></div></div><div id="audit-trend"></div><div id="audit-trend-reference"></div></section>
+            <section aria-labelledby="audit-sources-title"><h3 id="audit-sources-title">Source health</h3><div id="audit-source-table"></div></section>
+          </div>
+          <details class="reveal"><summary>Instruments and listings</summary><div id="audit-catalog"></div><div id="audit-provider-table"></div><div id="audit-listings-table"></div><div id="audit-price-table"></div></details>
+          <details class="reveal"><summary>Country metrics</summary><div id="audit-country-metrics"></div><div id="audit-country-table"></div></details>
+          <details class="reveal"><summary>People and public accounts</summary><div id="audit-people-table"></div><div id="audit-accounts"></div></details>
+        </section>
+      </section>
+
+      <section id="slots" class="page" aria-label="Time slots" hidden>
+        <section class="panel" aria-labelledby="slots-title">
+          <div class="section-head"><div><h2 id="slots-title">Hourly slate</h2><p class="caption" id="slot-span"></p></div></div>
+          <div id="slot-metrics" class="inline-metrics"></div>
+          <div id="slot-picker"></div>
+          <div id="slots-table"></div>
+        </section>
+        <div class="layout">
+          <section class="panel" aria-labelledby="slot-detail-title">
+            <div class="section-head"><div><h2 id="slot-detail-title">Slot details</h2><p class="caption" id="selected-slot-time"></p></div></div>
+            <div id="slot-detail"></div>
+          </section>
+          <section class="panel" aria-labelledby="source-title">
+            <div class="section-head"><h2 id="source-title">Source coverage</h2></div>
+            <div id="source-table"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="knowledge" class="page" aria-label="Evidence graph" hidden>
+        <div id="graph-metrics" class="inline-metrics"></div>
+        <div class="graph-layout">
+          <section class="panel graph-panel" aria-labelledby="graph-title">
+            <div class="section-head">
+              <div><h2 id="graph-title">Connections</h2><p class="caption" id="graph-summary"></p></div>
+              <div class="controls" id="graph-filters"></div>
+            </div>
+            <div class="legend" id="graph-legend"></div>
+            <p class="caption" id="graph-legend-explanation"></p>
+            <div id="graph-stage" class="graph-stage" hidden>
+              <canvas id="evidence-canvas" role="img" aria-labelledby="graph-title" aria-describedby="graph-summary"></canvas>
+              <div class="graph-tools" aria-label="Graph zoom">
+                <button id="graph-zoom-minus" type="button" class="button secondary" aria-label="Zoom out">−</button>
+                <button id="graph-zoom-reset" type="button" class="button secondary" aria-label="Reset graph zoom">Fit</button>
+                <button id="graph-zoom-plus" type="button" class="button secondary" aria-label="Zoom in">+</button>
+              </div>
+            </div>
+            <p id="graph-empty" class="empty">No evidence graph has been published.</p>
+          </section>
+          <section class="panel" aria-labelledby="graph-node-title">
+            <div class="section-head"><h2 id="graph-node-title">Selected node</h2></div>
+            <div id="graph-node-picker" class="controls"></div>
+            <div id="graph-node-detail"></div>
+          </section>
+        </div>
+        <details class="panel reveal edge-reveal">
+          <summary>Evidence links and attributes</summary>
+          <div id="edge-table"></div>
+        </details>
+      </section>
+
+      <footer class="footer">Simulated balances, stakes and P&amp;L are denominated in paper dollars.</footer>
+    </main>
+    <noscript><p class="notice">Enable JavaScript to view the Zeta snapshot.</p></noscript>
+  </body>
+</html>
