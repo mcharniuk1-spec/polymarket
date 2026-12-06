@@ -468,7 +468,33 @@ def _refresh_portfolio_report(snapshot: dict, state: dict) -> None:
                                 slot_id=snapshot["slot_id"], processed_slots=[snapshot["slot_id"]])
     for key in ("portfolio", "performance"):
         snapshot[key] = result[key]
+    for decision in snapshot.get("decisions", []):
+        if decision.get("independent_forecast"):
+            _compact_public_decision(decision)
     _add_portfolio_report(snapshot, state)
+
+
+
+def _compact_public_decision(decision: dict) -> None:
+    """Keep the per-contract label and evidence while removing repeated snapshot fields."""
+    review = decision["review"]
+    for field in ("evidence", "evidence_ids", "reviewed_at", "probability"):
+        review.pop(field, None)
+    if review.get("candidate_model") is None:
+        review.pop("candidate_model", None)
+    if review["status"] != "validated":
+        decision.pop("evidence", None)
+    model = decision["independent_forecast"]
+    if not model["uses_news"]:
+        model.pop("prior_probability", None)
+    decision["factors"] = [
+        {key: value for key, value in factor.items() if key != "url" or value != decision["url"]}
+        for factor in decision["factors"]
+        if factor.get("type") != "news_model" or factor.get("value")
+    ]
+    for article in decision["news"]:
+        article.pop("available_at", None)
+        article.pop("availability_basis", None)
 
 
 def run(previous: dict, *, now: datetime | None = None, fresh_input=None, database_input=None, public_input=None,
@@ -589,13 +615,7 @@ def run(previous: dict, *, now: datetime | None = None, fresh_input=None, databa
              "quotes": [{key: item[key] for key in ("source", "key", "quote", "quote_at")} for item in candidates]}
     public = {key: value for key, value in result.items() if key != "ledger"}
     for decision in result["decisions"]:
-        decision["review"].pop("evidence", None)
-        decision["review"].pop("evidence_ids", None)
-        if decision["review"]["status"] != "validated":
-            decision.pop("evidence", None)
-        for article in decision["news"]:
-            article.pop("available_at", None)
-            article.pop("availability_basis", None)
+        _compact_public_decision(decision)
     public.update(schema=1, as_of=now.isoformat(), slot_id=slot_id, paper_only=True, status=slot["status"],
                   sources=source_results, slots=slots, runs=slots, graph=graph, audit=audit,
                   reasons=reasons, benchmarks=benchmarks, forecast_coverage=forecast_coverage, positions=sorted(ledger, key=lambda row: row["opened_at"], reverse=True)[:200])
