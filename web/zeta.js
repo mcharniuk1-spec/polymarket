@@ -10,7 +10,7 @@ const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumF
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 const hourFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
 const pages = {
-  "/betting": ["portfolio", "Zeta portfolio", "Follow the virtual bankroll, the latest screening batch, and simulated positions."],
+  "/betting": ["portfolio", "Paper Portfolio", "Compare research forecasts and venue quotes, and track the virtual bankroll and simulated positions."],
   "/betting/slots": ["slots", "Time slots", "Compare hourly batches by review volume, approvals, and simulated activity."],
   "/betting/knowledge": ["knowledge", "Evidence graph", "Follow the recorded links among contracts, evidence, and estimated factors."],
 };
@@ -37,6 +37,15 @@ function stamp(value, format = dateFormat) {
 
 function label(value) {
   return typeof value === "string" && value ? value.replaceAll("_", " ") : "—";
+}
+
+function portfolioSourceName(value) {
+  switch (value) {
+    case "Zeta": return "Paper Portfolio";
+    case "Zeta evidence and snapshot": return "Paper portfolio evidence and snapshot";
+    case "Zeta dashboard": return "Paper Portfolio dashboard";
+    default: return value;
+  }
 }
 
 function count(value) {
@@ -191,8 +200,8 @@ function referenceList(rows) {
     if (typeof row === "string") {
       item.textContent = row;
     } else {
-      item.append(link(row.label || row.title || row.source || "Source", row.url));
-      textLine(item, combined([row.source, row.kind ? label(row.kind) : "", row.observed_at ? stamp(row.observed_at) : row.published_at ? stamp(row.published_at) : ""]));
+      item.append(link(portfolioSourceName(row.label || row.title || row.source) || "Source", row.url));
+      textLine(item, combined([portfolioSourceName(row.source), row.kind ? label(row.kind) : "", row.observed_at ? stamp(row.observed_at) : row.published_at ? stamp(row.published_at) : ""]));
     }
     view.append(item);
   }
@@ -369,6 +378,61 @@ function decisionBasis(row) {
   return "Reported probability";
 }
 
+function venueReference(row) {
+  if (row.venue_reference) return row.venue_reference;
+  const observed = list(row.factors).find((factor) => factor.type === "venue_quote" && numeric(factor.value));
+  if (observed) return { probability: observed.value, observed_at: row.quote_at, source: row.source };
+  if (decisionBasis(row) === "Venue baseline") return { probability: row.probability, observed_at: row.quote_at, source: row.source };
+  return {};
+}
+
+function forecastTime(forecast) {
+  return forecast?.forecast_at || forecast?.as_of || forecast?.observed_at;
+}
+
+function forecastCell(probability, metadata) {
+  const cell = element("span", "forecast-cell", percentage(probability));
+  if (metadata) cell.append(element("small", "", metadata));
+  return cell;
+}
+
+function showForecastComparison(card, row) {
+  const independent = row.independent_forecast;
+  const venue = venueReference(row);
+  const observed = venue.observed_at ? stamp(venue.observed_at) : "";
+  const generated = forecastTime(independent) ? stamp(forecastTime(independent)) : "";
+  const compared = element("section", "ref-comparison");
+  compared.append(element("h4", "", "Yes probability"));
+  const keys = element("dl", "forecast-key");
+  for (const [title, probability, detail] of [
+    ["Independent forecast", independent?.probability, combined([label(independent?.model), label(independent?.status), generated])],
+    ["Venue reference", venue.probability, combined([venue.source, label(venue.method), observed])],
+    ["Paper screening input", row.probability, decisionBasis(row)],
+  ]) {
+    const block = element("div");
+    const description = element("dd");
+    description.append(forecastCell(probability, detail));
+    block.append(element("dt", "", title), description);
+    keys.append(block);
+  }
+  compared.append(keys);
+  if (independent) {
+    textLine(compared, independent.method);
+    if (independent.uses_news === true && numeric(independent.prior_probability) && numeric(independent.probability)) {
+      const shift = (independent.probability - independent.prior_probability) * 100;
+      textLine(compared, "Category prior " + percentage(independent.prior_probability) + " · Timed headline adjustment " +
+        (shift > 0 ? "+" : "") + number(shift, " pp"));
+    }
+    textLine(compared, combined([
+      numeric(independent.trained_count) ? count(independent.trained_count) + " historical category outcomes" : "",
+      numeric(independent.evidence_count) ? count(independent.evidence_count) + (independent.uses_news ? " model evidence items" : " linked context items") : "",
+    ]));
+  } else {
+    textLine(compared, "This published snapshot has no independent forecast for the contract.");
+  }
+  card.append(compared);
+}
+
 function showDecision(row, focus = false) {
   state.decision = row ? decisionKey(row) : "";
   const detail = $("decision-detail");
@@ -382,13 +446,15 @@ function showDecision(row, focus = false) {
   const reasonCodes = list(row.reason_codes);
   const reasons = (reasonCodes.length ? reasonCodes : [row.reason]).map(label).join(" · ");
   textLine(card, combined([label(row.status), label(row.action), reasons]), "");
+  showForecastComparison(card, row);
   const values = element("dl", "inline-metrics");
   for (const [name, value] of [
-    [decisionBasis(row), percentage(row.probability)], ["Venue quote", percentage(row.venue_quote)], ["Net edge", percentage(row.net_edge ?? row.edge, " pp")],
+    ["Side tested", row.side], ["Executable side ask", percentage(row.venue_quote)], ["Net edge", percentage(row.net_edge ?? row.edge, " pp")],
     ["Expected P&L", money(row.expected_pnl)], ["Limit price", percentage(row.limit_price)], ["Stake", money(row.stake)],
-    ["Quote time", stamp(row.quote_at)], ["Contract close", stamp(row.close_at)],
+    ["Executable quote time", stamp(row.quote_at)], ["Screened at", stamp(row.reviewed_at ?? row.review?.reviewed_at)],
+    ["Contract close", stamp(row.close_at)],
   ]) {
-    if (value === "—") continue;
+    if (!value || value === "—") continue;
     const cell = element("div");
     cell.append(element("dt", "", name), element("dd", "", value));
     values.append(cell);
@@ -427,6 +493,19 @@ function showDecision(row, focus = false) {
 }
 
 function renderDecisions(payload) {
+  const coverage = payload.forecast_coverage || {};
+  const entries = [
+    ["Contracts reviewed", coverage.reviewed], ["Independent forecasts", coverage.forecasted],
+    ["With venue reference", coverage.with_market_quote], ["With timed news links", coverage.with_timed_news],
+    ["With quantitative links", coverage.with_quant_relationship], ["Historical prior only", coverage.prior_only],
+    ["Qualified for paper screening", coverage.qualified_for_execution], ["Paper entries approved", payload.coverage?.approved],
+  ].filter(([, value]) => numeric(value)).map(([title, value]) => [title, count(value)]);
+  if (numeric(coverage.reviewed) && entries.length) {
+    metrics("forecast-coverage", entries);
+    if (coverage.reviewed > 0 && numeric(coverage.forecasted)) {
+      textLine($("forecast-coverage"), percentage(coverage.forecasted / coverage.reviewed) + " of reviewed contracts have independent forecasts.");
+    }
+  } else empty("forecast-coverage", "Independent forecast coverage is unavailable in this snapshot.");
   const all = list(payload.decisions);
   const statuses = [...new Set(all.map((row) => row.status).filter(Boolean))].sort();
   if (!statuses.includes(state.decisionFilter)) state.decisionFilter = "";
@@ -438,16 +517,67 @@ function renderDecisions(payload) {
     $("decision-controls").querySelector("select")?.focus({ preventScroll: true });
   });
   const rows = all.filter((row) => !state.decisionFilter || row.status === state.decisionFilter);
-  table("decisions-table", ["Market", "Status", "Side", "Probability and basis", "Test entry", "Net edge", "Primary reason"], rows.map((row) => [
-    button(row.title || row.key || "Market", () => showDecision(row, true), "row-button"), stateCell(row.status), row.side,
-    numeric(row.probability) ? combined([percentage(row.probability), decisionBasis(row)]) : "—",
-    percentage(row.entry_price), percentage(row.net_edge ?? row.edge, " pp"),
-    label(row.reason || list(row.reason_codes)[0]),
-  ]), "No market decisions match this snapshot.");
+  table("decisions-table", ["Market", "Independent Yes forecast", "Venue Yes reference", "Paper decision", "Primary reason"], rows.map((row) => {
+    const forecast = row.independent_forecast;
+    const venue = venueReference(row);
+    return [
+      button(row.title || row.key || "Market", () => showDecision(row, true), "row-button"),
+      forecastCell(forecast?.probability, forecastTime(forecast) ? stamp(forecastTime(forecast)) : forecast?.status ? label(forecast.status) : ""),
+      forecastCell(venue.probability, venue.observed_at ? stamp(venue.observed_at) : ""),
+      stateCell(row.status), label(row.reason || list(row.reason_codes)[0]),
+    ];
+  }), "No market decisions match this snapshot.");
   showDecision(rows.find((row) => decisionKey(row) === state.decision));
 }
 
+function scoreSummary(scores, name) {
+  const brier = scores?.brier_score ?? scores?.brier;
+  const logLoss = scores?.log_loss;
+  return combined([
+    numeric(brier) ? name + " Brier " + number(brier) : "",
+    numeric(logLoss) ? name + " log loss " + number(logLoss) : "",
+  ]);
+}
+
+function renderIndependentBenchmark(benchmark) {
+  const { holdout, news_ablation: news, prospective } = benchmark || {};
+  const weighted = holdout?.event_weighted;
+  const matched = weighted?.venue_common;
+  const weightedNews = news?.event_weighted;
+  const matchedNews = weightedNews?.venue_common;
+  const groups = [
+    ["Historical holdout · equal event weight", weighted, weighted?.scored_count, weighted?.model, weighted?.uninformative, "Neutral 50%", holdout?.status],
+    ["Historical holdout with venue quotes · equal event weight", matched, matched?.scored_count,
+      matched?.model, matched?.venue, "Venue", holdout?.status],
+    ["Historical test with and without news · equal event weight", weightedNews, news?.scored_count,
+      weightedNews?.with_news, weightedNews?.prior_only, "Without news", news?.status],
+    ["Historical news test with venue quotes · equal event weight", matchedNews, matchedNews?.scored_count,
+      matchedNews?.model, matchedNews?.venue, "Venue", news?.status],
+    ["Historical holdout · per contract", holdout, holdout?.scored_count, holdout?.model, holdout?.uninformative, "Neutral 50%"],
+    ["Historical holdout with venue quotes · per contract", holdout?.venue_common, holdout?.venue_common?.scored_count,
+      holdout?.venue_common?.model, holdout?.venue_common?.venue, "Venue", holdout?.status],
+    ["Historical test with and without news · per contract", news, news?.scored_count, news?.with_news, news?.prior_only, "Without news"],
+    ["Prospective outcomes", prospective, prospective?.scored_count, prospective?.forecast, prospective?.neutral, "Neutral 50%"],
+    ["Prospective outcomes with venue quotes", prospective, prospective?.common_quote_count,
+      prospective?.forecast_common, prospective?.venue, "Venue"],
+  ].filter(([, row, sample]) => row && numeric(sample));
+  table("independent-benchmark", ["Evaluation", "Status", "Sample", "Independent model", "Reference"], groups.map(([name, row, sample, model, reference, referenceLabel, status]) => [
+    name, stateCell(status ?? row.status),
+    combined([count(sample) + " contracts", numeric(row.events) ? count(row.events) + " event groups" : ""]),
+    scoreSummary(model, "Model"), scoreSummary(reference, referenceLabel),
+  ]), "Independent forecast evaluation is unavailable in this snapshot.");
+  if (benchmark?.method) textLine($("independent-benchmark"), benchmark.method);
+  if (weighted) textLine($("independent-benchmark"), "The primary historical score averages the scores of event groups equally. An event with many related contracts has the same weight as a smaller event.");
+  if (holdout?.cutoff_at) textLine($("independent-benchmark"), "Historical holdout starts " + stamp(holdout.cutoff_at) + ".");
+  if (numeric(news?.matched_holdout_contracts)) textLine($("independent-benchmark"), count(news.matched_holdout_contracts) +
+    " holdout contracts linked to timed news. " + count(news.supported_holdout_count) + " had a supported news comparison.");
+  if (numeric(prospective?.captured)) textLine($("independent-benchmark"), count(prospective.captured) + " prospective forecasts saved. " +
+    count(prospective.awaiting_resolution) + " await official outcomes.");
+  if (groups.length) textLine($("independent-benchmark"), "Lower Brier score and log loss are better.");
+}
+
 function renderBenchmarks(benchmarks = {}) {
+  renderIndependentBenchmark(benchmarks.independent);
   const categories = [
     ["Resolved-market baseline", benchmarks.settlement],
     ["Equity next-session model", benchmarks.equity],
@@ -508,9 +638,8 @@ function renderAuditTrend(trends) {
     const details = $("audit-trend-reference");
     details.replaceChildren();
     textLine(details, row?.definition);
-    if (row?.url) details.append(link(row.source || "Source ↗", row.url));
-    else textLine(details, row?.source);
-    if (row?.url || row?.source) details.append(document.createTextNode(" · "));
+    if (row?.url) details.append(link(portfolioSourceName(row.source) || "Source ↗", row.url), document.createTextNode(" · "));
+    else textLine(details, portfolioSourceName(row?.source));
     details.append(link("Country research reports ↗", "/research/reports"));
   };
   picker("audit-trend-picker", "Evidence trend", options, state.trend, (value) => {
@@ -726,7 +855,7 @@ function edgeScore(edge) {
 }
 
 function graphNodeName(node) {
-  return node?.label || node?.id || "Evidence node";
+  return portfolioSourceName(node?.label) || node?.id || "Evidence node";
 }
 
 function graphNeighbors(id) {
@@ -983,7 +1112,9 @@ async function refresh(force = false) {
 
 $("page-title").textContent = route[1];
 $("page-description").textContent = route[2];
-document.title = route[1] + " · Zeta";
+document.title = route[1] + " · Quant Research";
+document.querySelector(".forecast-explainer dd").textContent =
+  "Experimental estimate of the Yes outcome from historical outcomes in the same category. Some forecasts include an adjustment from timed headlines. The contract details show when it is used.";
 for (const tab of document.querySelectorAll(".tabs a")) {
   if (tab.dataset.page === route[0]) tab.setAttribute("aria-current", "page");
 }

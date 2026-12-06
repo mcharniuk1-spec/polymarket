@@ -71,6 +71,15 @@ h3 { font-size: 20px; }
 .button-row { display: flex; flex-wrap: wrap; gap: 5px 7px; }
 .notice, .empty { color: var(--muted); background: var(--panel-raised); border-left: 2px solid #52685a; padding: 10px 12px; margin: 8px 0; }
 .notice { border-color: var(--warn); }
+.research-resources { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; font-size: 13px; }
+.forecast-explainer { margin-bottom: 12px; }
+.forecast-key { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 12px; margin: 0 0 10px; }
+.forecast-key dt { font-weight: 700; }
+.forecast-key dd { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
+.forecast-cell > small { display: block; color: var(--muted); margin-top: 2px; }
+.independent-benchmark { margin-bottom: 14px; }
+.ref-comparison { margin: 10px 0; padding: 8px 0; border-top: 1px solid var(--line); }
+.ref-comparison h4 { margin: 0 0 8px; }
 .table-wrap { overflow-x: auto; margin: 0; }
 table { width: 100%; text-align: left; border-collapse: collapse; font-size: 13px; }
 th, td { padding: 8px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }

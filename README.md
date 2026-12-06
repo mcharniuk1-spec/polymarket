@@ -120,7 +120,12 @@ The archive catalog publishes only counts and date ranges. Programmatic filings 
 
 The [reports workflow](.github/workflows/research-reports.yml) refreshes central-bank and banking data on weekdays, World Bank and curated company metrics on Mondays, and the internal US price watchlist after regular weekday trading sessions. Its manual OpenAI probe checks the project model using the encrypted Actions secret. Public API responses omit raw keys and private US bar series. When served on loopback, the owner's company reports can use stored internal GetMarketHistory bars. The raw series stays in the internal PostgreSQL schema and the optional compressed local archive. [Provider data license](https://getmarkethistory.com/docs/terms)
 
-## Zeta hourly research
+## Quant research and paper portfolio
+
+The paper portfolio screens the current universe and publishes an independent experimental probability for each reviewed contract. It shows the venue's Yes probability and the separate simulated entry decision. Review evidence, the historic risk controls and the virtual ledger are used for allocation. The independent model keeps the current quote out of its features. A dated prospective track records the first forecast 24–30 hours before scheduled close and scores it after the platform publishes an official outcome.
+
+The [historical data and model report](web/downloads/research-data-history.md) lists collection checkpoints, company/report coverage and archived news sources.
+
 
 [Zeta Hourly Paper Research](https://github.com/mcharniuk1-spec/polymarket/actions/workflows/research-zeta.yml) is scheduled at minute 23 UTC each hour with an idempotent retry at minute 49. The slots view measures actual publications and shows missing hours. A manual reporting-only run reconciles the existing ledger and updates display metrics without processing another slot. Each slot reads the existing Supabase observation history within a read-only transaction and collects fresh public prediction and news data. The dashboard identifies source outages and thin market or news samples. The workflow publishes a separate, bounded public snapshot and virtual ledger to the `zeta-state` branch. It checks the prior ledger digest and rejects duplicate slots. Breaking the news stream, paper ledger, or equity-directory refresh does not change the main research snapshot.
 

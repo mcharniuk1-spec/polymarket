@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 from . import research_sources as feeds
 from . import research_store as store
 from .research_country import COUNTRY_SOURCES, country_report
+from .research_forecast_tracking import due_forecasts, track_forecasts
 from .research_insights import _timestamp
 from .research_learning import _article_index, _news_features, learning_payload
 from .research_zeta_graph import build_zeta_graph
@@ -487,7 +488,11 @@ def run(previous: dict, *, now: datetime | None = None, fresh_input=None, databa
         fresh, source_results = current.result()
         retained, snapshot, inventory, people = foundation.result()
         external = public.result()
-        resolved = pool.submit(resolution_input or _active_resolutions, previous["ledger"], now).result()
+        monitored = [*previous["ledger"], *due_forecasts(previous.get("forecast_history", []), now)]
+        tracked = {}
+        for record in monitored:
+            tracked.setdefault(_market_identity(record), record)
+        resolved = pool.submit(resolution_input or _active_resolutions, tracked.values(), now).result()
     if not explicit_clock:
         now = datetime.now(timezone.utc)
     markets = _records(fresh, retained, now)
@@ -495,15 +500,45 @@ def run(previous: dict, *, now: datetime | None = None, fresh_input=None, databa
     learning = learning_payload(research_rows, now, include_parameters=True)
     news_index = _article_index(research_rows, now)
     candidates, evidence_markets = _candidates(markets, learning, snapshot, previous, now, news_index)
+    from .research_blind import blind_forecasts
+
+    # The independent forecaster receives contract metadata without the currently quoted probability or book.
+    identity_fields = ("source", "key", "title", "category", "event_key", "quote_at", "close_at")
+    independent = blind_forecasts((row for row in research_rows if row["kind"] != "market"),
+                                  [{key: row.get(key) for key in identity_fields} for row in candidates], as_of=now)
+    by_independent = {(row["source"], row["key"]): row for row in independent["forecasts"]}
+    official_resolutions = [*_resolutions(retained), *resolved]
     result = evaluate_portfolio(candidates, previous["ledger"], as_of=now, slot_id=slot_id,
-                                resolutions=[*_resolutions(retained), *resolved], processed_slots=[row["slot_id"] for row in previous["slots"]])
+                                resolutions=official_resolutions, processed_slots=[row["slot_id"] for row in previous["slots"]])
     by_market = {(row["source"], row["key"]): row for row in candidates}
     for decision in result["decisions"]:
         key = (decision.get("source"), str(decision.get("key")))
         related = by_market.get(key)
         if related:
+            prediction = by_independent.get(key)
+            if prediction is None:
+                raise ValueError(f"No independent probability for a reviewed {key[0]} contract")
+            uses_news = prediction.get("evidence_status") == "experimental_feature"
             decision.update(factors=related["factors"], news=related["news"], review=related["review"],
-                            quote_at=related["quote_at"], volume_24h=related["volume_24h"], liquidity=related["liquidity"])
+                            quote_at=related["quote_at"], volume_24h=related["volume_24h"], liquidity=related["liquidity"],
+                            independent_forecast={"probability": prediction["probability"], "status": prediction["status"],
+                                                  "model": prediction["model"], "forecast_at": prediction["forecast_at"],
+                                                  "method": "Timed headline breadth" if uses_news else "Dated category prior",
+                                                  "prior_probability": prediction["prior_probability"],
+                                                  "trained_count": prediction["prior_sample_count"],
+                                                  "evidence_count": len(prediction.get("evidence", [])),
+                                                  "uses_news": uses_news},
+                            venue_reference={"probability": related["quote"], "observed_at": related["quote_at"],
+                                             "source": key[0], "method": "venue YES reference"})
+    forecast_history, prospective = track_forecasts(previous.get("forecast_history", []), result["decisions"],
+                                                    official_resolutions, now)
+    forecast_coverage = {"reviewed": len(result["decisions"]),
+                         "forecasted": sum(row["independent_forecast"]["probability"] is not None for row in result["decisions"]),
+                         "with_market_quote": sum(row["venue_reference"]["probability"] is not None for row in result["decisions"]),
+                         "with_timed_news": sum(bool(row["news"]) for row in result["decisions"]),
+                         "with_quant_relationship": sum(any(factor["type"] == "market_history" for factor in row["factors"]) for row in result["decisions"]),
+                         "prior_only": sum(not row["independent_forecast"].get("uses_news") for row in result["decisions"]),
+                         "qualified_for_execution": sum(row["review"]["status"] == "validated" for row in result["decisions"])}
     audit = _audit(inventory, people, fresh, retained, evidence_markets, snapshot, source_results, news_index)
     _merge_public_coverage(audit, external)
     reasons = dict(Counter(decision.get("reason") or decision.get("status", "unknown") for decision in result["decisions"]))
@@ -540,6 +575,8 @@ def run(previous: dict, *, now: datetime | None = None, fresh_input=None, databa
         "news": learning["prediction"]["news_addon"], "prospective": snapshot.get("prospective") or {},
         "factors": snapshot.get("factors") or {}, "parameters": learning["prediction"]["parameters"],
         "as_of": snapshot.get("as_of"), "method": "Validated probability or reference venue probability. Exploratory factors have zero decision weight.",
+        "independent": {**{key: independent[key] for key in ("status", "model", "method", "training", "holdout", "news_ablation")},
+                        "prospective": prospective},
     }
     ledger = result.get("ledger")
     if ledger is None:
@@ -548,7 +585,7 @@ def run(previous: dict, *, now: datetime | None = None, fresh_input=None, databa
             identity = row.get("position_id") or row["id"]
             positions[identity] = {**positions.get(identity, {}), **row}
         ledger = list(positions.values())
-    state = {"schema": 1, "paper_only": True, "ledger": ledger, "slots": slots,
+    state = {"schema": 1, "paper_only": True, "ledger": ledger, "slots": slots, "forecast_history": forecast_history,
              "quotes": [{key: item[key] for key in ("source", "key", "quote", "quote_at")} for item in candidates]}
     public = {key: value for key, value in result.items() if key != "ledger"}
     for decision in result["decisions"]:
@@ -561,7 +598,7 @@ def run(previous: dict, *, now: datetime | None = None, fresh_input=None, databa
             article.pop("availability_basis", None)
     public.update(schema=1, as_of=now.isoformat(), slot_id=slot_id, paper_only=True, status=slot["status"],
                   sources=source_results, slots=slots, runs=slots, graph=graph, audit=audit,
-                  reasons=reasons, benchmarks=benchmarks, positions=sorted(ledger, key=lambda row: row["opened_at"], reverse=True)[:200])
+                  reasons=reasons, benchmarks=benchmarks, forecast_coverage=forecast_coverage, positions=sorted(ledger, key=lambda row: row["opened_at"], reverse=True)[:200])
     _add_portfolio_report(public, state)
     return public, state
 
