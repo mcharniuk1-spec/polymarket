@@ -1,0 +1,94 @@
+name: Chronological Paper Coverage
+
+on:
+  schedule:
+    - cron: '31 * * * *'
+    - cron: '53 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chronological-paper-coverage
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      updated: ${{ steps.run.outputs.updated }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Gather paper receipts and run the virtual calculation
+        id: run
+        env:
+          RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/paper-replay-prior.json"
+          slot="$(date -u +%Y-%m-%dT%H)"
+          if git ls-remote --exit-code origin refs/heads/paper-replay-state >/dev/null; then
+            git fetch --no-tags origin refs/heads/paper-replay-state
+            git show FETCH_HEAD:paper-replay-state.json > "$prior"
+            test -s "$prior"
+            if jq -e --arg slot "$slot" '.last_collection_at | startswith($slot)' "$prior" >/dev/null; then
+              echo 'This UTC hour has a paper replay.'
+              exit 0
+            fi
+          else
+            code=$?
+            test "$code" -eq 2
+            touch "$prior"
+          fi
+          git fetch --no-tags origin refs/heads/zeta-state:refs/remotes/origin/zeta-state
+          python -m pip install 'psycopg[binary]==3.2.9'
+          python -m sports_edge.research_replay --prior "$prior" --output "$RUNNER_TEMP/replay" --collect \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.run.outputs.updated == 'true'
+        with:
+          name: paper-replay
+          path: ${{ runner.temp }}/replay
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: replay
+    if: needs.replay.outputs.updated == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: paper-replay
+          path: ${{ runner.temp }}/replay
+      - name: Publish reconciled research-only ledger
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/replay"
+          jq -e '.schema == 1 and .virtual_only == true and (.summary.round_count > 0) and (.summary.starting_cash == 100)' "$src/paper-replay.json" >/dev/null
+          jq -e '.schema == 1 and .virtual_only == true and .book.starting_cash_cents == 10000' "$src/paper-replay-state.json" >/dev/null
+          prior="$(cat "$src/prior.sha256")"
+          if git ls-remote --exit-code origin refs/heads/paper-replay-state >/dev/null; then
+            git fetch --no-tags origin refs/heads/paper-replay-state
+            git switch --detach FETCH_HEAD
+            test "$prior" = "$(sha256sum paper-replay-state.json | cut -d' ' -f1)"
+          else
+            code=$?
+            test "$code" -eq 2
+            test "$prior" = empty
+            git switch --orphan paper-replay-state
+          fi
+          cp "$src/paper-replay.json" "$src/paper-replay-state.json" .
+          git add -- paper-replay.json paper-replay-state.json
+          git -c user.name='Paper Coverage' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Paper coverage receipt $GITHUB_RUN_ID"
+          git push origin HEAD:refs/heads/paper-replay-state

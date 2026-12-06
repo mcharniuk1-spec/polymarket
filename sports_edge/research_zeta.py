@@ -26,6 +26,7 @@ from .research_zeta_portfolio import evaluate_portfolio
 
 SNAPSHOT_URL = "https://raw.githubusercontent.com/mcharniuk1-spec/polymarket/zeta-state/zeta.json"
 PAPER_STATE_URL = "https://raw.githubusercontent.com/mcharniuk1-spec/polymarket/zeta-state/state.json"
+REPLAY_URL = "https://raw.githubusercontent.com/mcharniuk1-spec/polymarket/paper-replay-state/paper-replay.json"
 LISTINGS_URL = "https://raw.githubusercontent.com/mcharniuk1-spec/polymarket/zeta-state/listings.json"
 MAX_SNAPSHOT_BYTES = 2_500_000
 VENUES = ("polymarket", "kalshi")
@@ -58,9 +59,9 @@ def fetch_document(url: str) -> bytes | None:
     return payload
 
 
-def read_public_snapshot(*, listings: bool = False) -> dict:
+def read_public_snapshot(*, listings: bool = False, replay: bool = False) -> dict:
     try:
-        payload = fetch_document(LISTINGS_URL if listings else SNAPSHOT_URL)
+        payload = fetch_document(REPLAY_URL if replay else LISTINGS_URL if listings else SNAPSHOT_URL)
         value = json.loads(payload) if payload else None
         if not isinstance(value, dict) or value.get("schema") != 1:
             return {"schema": 1, "status": "unavailable", "paper_only": True}

@@ -1,0 +1,284 @@
+"""Read saved collection rounds and their source clocks for the paper replay."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+
+from . import research_sources as feeds
+from .research_insights import _timestamp
+from .research_learning import _article_index, _news_features, _probability
+
+REFERENCE = "refs/remotes/origin/zeta-state"
+VENUES = {"kalshi", "polymarket"}
+CATEGORIES = {"macroeconomics", "politics", "stocks_trade"}
+
+
+def snapshot_rounds(ref=REFERENCE, *, after=None):
+    """Deduplicate report-only Git revisions, retaining the original receipt for each slot."""
+    process = subprocess.run(["git", "rev-list", "--reverse", ref], check=True, capture_output=True, text=True)
+    by_slot = {}
+    for commit in process.stdout.splitlines():
+        if not re.fullmatch(r"[a-f0-9]{40,64}", commit):
+            raise ValueError("Invalid snapshot commit")
+        raw = subprocess.check_output(["git", "show", f"{commit}:zeta.json"])
+        snapshot = json.loads(raw)
+        clock = _timestamp(snapshot.get("as_of"))
+        key = snapshot.get("slot_id")
+        if snapshot.get("paper_only") is not True or not key or clock is None or (after and clock <= after):
+            continue
+        by_slot.setdefault(key, (clock, commit, snapshot))
+    return sorted(by_slot.values(), key=lambda row: row[0])
+
+
+def _quotes(row, market):
+    book = market.get("data") or {}
+    direct = {field: _probability(book.get(remote)) for field, remote in (
+        ("yes_ask", "best_ask"), ("yes_bid", "best_bid"), ("no_ask", "no_ask"), ("no_bid", "no_bid"),
+    )}
+    verify_complement = book.get("complement_verified") is True
+    if row["source"] == "kalshi" or verify_complement:
+        if direct["yes_bid"] is not None and direct["no_ask"] is None:
+            direct["no_ask"] = 1 - direct["yes_bid"]
+        if direct["yes_ask"] is not None and direct["no_bid"] is None:
+            direct["no_bid"] = 1 - direct["yes_ask"]
+    return direct
+
+
+def _index_markets(rows):
+    exact = {}
+    for row in rows:
+        key = (row["source"], str(row["key"]), _timestamp(row["observed_at"]))
+        observed = key[2]
+        available = _timestamp(row.get("first_seen_at"))
+        revised = _timestamp(row.get("last_seen_at")) or available
+        if observed and available and revised and observed <= available <= revised:
+            exact[key] = (row, revised)
+    return exact
+
+
+def _archived_forecasts(rows, markets, after):
+    grouped = defaultdict(dict)
+    for row in rows:
+        data = row["data"]
+        at = _timestamp(data.get("captured_at") or data.get("forecast_at") or row["observed_at"])
+        available = _timestamp(row.get("last_seen_at") or row.get("first_seen_at"))
+        source, key = data.get("market_source"), str(data.get("market_key") or "")
+        category = data.get("category")
+        quote_at = _timestamp(data.get("observed_at") or data.get("quote_at"))
+        close = _timestamp(data.get("close_at") or data.get("scheduled_close_at"))
+        if source not in VENUES or category not in CATEGORIES or not key or not at or (after and at <= after):
+            continue
+        # The few seconds between capture and inserting this forecast are storage latency.
+        # Price data itself must have been observed and available by capture.
+        if not available or available < at or available > at + timedelta(minutes=2):
+            continue
+        matched, book_known = markets.get((source, key, quote_at), ({}, None))
+        candidate = {"source": source, "key": key, "title": data.get("market_title") or data.get("title") or key,
+                     "url": data.get("market_url") or data.get("url"),
+                     "category": category, "event_key": data.get("event_key") or (matched.get("data") or {}).get("event_ticker") or key,
+                     "quote_at": quote_at.isoformat() if quote_at else None, "quote": _probability(data.get("venue_probability")),
+                     "close_at": close.isoformat() if close else None, "active": True, "factors": []}
+        if book_known and book_known <= at:
+            candidate.update(_quotes(candidate, matched))
+        grouped[at][source, key] = candidate
+    return [{"as_of": stamp.isoformat(), "kind": "stored forecast batch",
+             "candidates": list(grouped[stamp].values())} for stamp in sorted(grouped)]
+
+
+def _published(snapshot, clock, commit):
+    candidates = []
+    for row in snapshot.get("decisions", []):
+        if row.get("source") not in VENUES or row.get("category") not in CATEGORIES:
+            continue
+        venue = row.get("venue_reference") or {}
+        factor = next((f for f in row.get("factors", []) if f.get("type") == "venue_quote"), {})
+        candidate = {key: row.get(key) for key in ("source", "key", "title", "url", "category", "event_key", "quote_at", "close_at")}
+        candidate.update(quote=_probability(venue.get("probability", factor.get("value"))),
+                         active="market_open_not_verified" not in row.get("reason_codes", []),
+                         factors=[f for f in row.get("factors", []) if f.get("type") == "market_history"])
+        side = str(row.get("side") or "").lower()
+        ask, spread = _probability(row.get("venue_quote")), _probability(row.get("spread"))
+        if side in {"yes", "no"} and ask is not None:
+            candidate[f"{side}_ask"] = ask
+            if spread is not None and 0 <= spread <= ask:
+                candidate[f"{side}_bid"] = round(ask - spread, 8)
+        candidates.append(candidate)
+    slot = (snapshot.get("slots") or [{}])[0]
+    return {"as_of": clock.isoformat(), "kind": "published hourly scan", "commit": commit,
+            "run_url": slot.get("run_url"), "candidates": candidates, "reported_news": slot.get("current_articles")}
+
+
+def _retained(conn, include_market):
+    from psycopg.rows import dict_row
+
+    with conn.cursor(row_factory=dict_row) as cursor:
+        forecast = cursor.execute("""
+            select kind,source,key,observed_at,first_seen_at,last_seen_at,data
+            from prediction_research.observations where source='research-forecast' and kind='paper_forecast'
+            order by observed_at,key
+        """).fetchall() if include_market else []
+        markets = cursor.execute("""
+            select source,key,observed_at,first_seen_at,last_seen_at,data
+            from prediction_research.observations where source in ('kalshi','polymarket') and kind='market'
+            order by observed_at,key
+        """).fetchall() if include_market else []
+        resolutions = cursor.execute("""
+            select source,key,first_seen_at,last_seen_at,data from prediction_research.observations
+            where source in ('kalshi-resolved','kalshi-archived-history','polymarket-archived-history') and kind='resolution'
+        """).fetchall()
+        quantitative = cursor.execute("""
+            select source,key,observed_at,first_seen_at,last_seen_at,data
+            from quant_research.observations where source='fred' and kind='series'
+            and key in ('DFF','DCOILWTICO','SP500','NASDAQCOM','VIXCLS','DGS10','DGS2')
+            and observed_at >= timestamp '2026-09-01'
+            order by observed_at
+        """).fetchall()
+        news = cursor.execute("""
+            select source,key,kind,observed_at,first_seen_at,last_seen_at,data
+            from news_research.observations where kind='article' and observed_at >= timestamp '2026-11-25'
+            order by observed_at desc limit 20000
+        """).fetchall()
+    return forecast, markets, resolutions, [{**row, "domain": "news"} for row in news], quantitative
+
+
+def _outcomes(records):
+    outcomes = []
+    for row in records:
+        data = row["data"]
+        source = data.get("market_source") or ("kalshi" if row["source"].startswith("kalshi") else "polymarket")
+        key = str(data.get("market_key") or row["key"])
+        publish = _timestamp(data.get("label_available_at"))
+        resolved, seen = _timestamp(data.get("resolved_at")), _timestamp(row.get("last_seen_at") or row.get("first_seen_at"))
+        outcome = str(data.get("resolved_outcome") or "").lower()
+        url = data.get("url")
+        if resolved and seen and url and outcome in {"yes", "no", "void", "scalar"}:
+            known = max(resolved, seen, publish or resolved)
+            outcomes.append({"source": source, "key": key, "outcome": "void" if outcome == "void" else outcome,
+                             "resolved_at": resolved.isoformat(), "available_at": known.isoformat(),
+                             "evidence_url": url})
+    return outcomes
+
+
+def read_history(conn, after=None, ref=REFERENCE):
+    forecasts, market_rows, outcomes, news, quantitative = _retained(conn, include_market=after is None)
+    batches = _archived_forecasts(forecasts, _index_markets(market_rows), after)
+    batches.extend(_published(snapshot, clock, commit) for clock, commit, snapshot in snapshot_rounds(ref, after=after))
+    batches.sort(key=lambda slot: (slot["as_of"], slot["kind"]))
+    return batches, _outcomes(outcomes), news, quantitative
+
+
+def _quantitative_context(records, now):
+    by_series = defaultdict(dict)
+    for r in records:
+        observed = _timestamp(r.get("observed_at"))
+        known = _timestamp(r.get("last_seen_at") or r.get("first_seen_at"))
+        value = r["data"].get("value")
+        if observed and known and observed <= known <= now and isinstance(value, (int, float)):
+            by_series[r["key"]][observed] = value
+    signals = {}
+    for series, observed in by_series.items():
+        points = sorted(observed.items())
+        if not points or now - points[-1][0] > timedelta(days=14):
+            continue
+        latest_at, latest = points[-1]
+        factors = {}
+        for label, days in (("quant_short", 3), ("quant_long", 20)):
+            eligible = [value for stamp, value in points if timedelta(days=days) <= latest_at - stamp <= timedelta(days=days + 12)]
+            if eligible and eligible[-1] != 0:
+                factors[label] = latest / eligible[-1] - 1
+        if factors:
+            signals[series] = factors
+    return signals
+
+
+def contextualize(candidates, news, now, quote_history, quantitative=()):
+    index = _article_index(news, now)
+    matches = set()
+    quant = _quantitative_context(quantitative, now)
+    for row in candidates:
+        identity = row["source"], row["key"]
+        quote = _probability(row.get("quote"))
+        stamp = _timestamp(row.get("quote_at"))
+        prior = quote_history.get(f"{identity[0]}:{identity[1]}", [])
+        features = {}
+        if stamp and quote is not None:
+            moments = [(point, _timestamp(point[0])) for point in prior]
+            for label, minimum, maximum in (
+                ("odds_short", timedelta(minutes=20), timedelta(hours=4)),
+                ("odds_long", timedelta(hours=5), timedelta(days=7)),
+            ):
+                old = [p for p, t in moments if t and minimum <= stamp - t <= maximum]
+                if old:
+                    features[label] = quote - old[-1][1]
+            if not prior or _timestamp(prior[-1][0]) < stamp:
+                quote_history[f"{identity[0]}:{identity[1]}"] = [*prior[-9:], [stamp.isoformat(), quote]]
+        title = row["title"].casefold()
+        patterns = ((r"fed(?:eral reserve)?|fomc", "DFF"), (r"s&p 500", "SP500"),
+                    (r"wti|crude oil", "DCOILWTICO"), (r"nasdaq", "NASDAQCOM"),
+                    (r"10.year treasury", "DGS10"), (r"2.year treasury", "DGS2"), (r"\bvix\b", "VIXCLS"))
+        series = next((name for pattern, name in patterns if name in quant and re.search(pattern, title)), None)
+        if series:
+            features.update(quant[series])
+            row["quant_series"] = series
+        _, links = _news_features(index, row["title"], now)
+        domains = {urlsplit(item["url"]).hostname for item in links if item.get("url")}
+        domains.discard(None)
+        if domains:
+            features["news_count"] = len(domains)
+            matches.update(item["url"] for item in links)
+        row["features"] = features
+        row["features_available_at"] = now.isoformat()
+        row["news_count"] = len(domains)
+    return {"available_news": len(index[1]), "matched_news": len(matches),
+            "news_supported": sum(bool(r["news_count"]) for r in candidates),
+            "quant_context": sum(bool(r.get("quant_series") or r.get("factors")) for r in candidates),
+            "quant_features": sum(bool(r.get("quant_series")) for r in candidates)}
+
+
+def _read_market(position, seen):
+    source, key = position["source"], str(position["key"])
+    try:
+        if source == "kalshi" and re.fullmatch(r"[A-Z0-9._-]{1,140}", key):
+            query = f"{feeds.KALSHI}/markets/{key}"
+            data = (feeds._json(query).get("market") or {})
+            if data.get("ticker") != key:
+                return None
+            end = _timestamp(data.get("settlement_ts"))
+            outcome = str(data.get("result") or "").lower()
+            status = data.get("status")
+            clock = _timestamp(data.get("updated_time")) or seen
+            yes_bid, yes_ask, no_bid, no_ask = (_probability(data.get(f"{field}_dollars")) for field in ("yes_bid", "yes_ask", "no_bid", "no_ask"))
+            reference = (yes_bid + yes_ask) / 2 if yes_bid is not None and yes_ask is not None and 0 < yes_bid <= yes_ask < 1 else None
+        elif source == "polymarket" and key.isdecimal():
+            query = f"{feeds.GAMMA}/markets/{key}"
+            data = feeds._json(query)
+            if str(data.get("id")) != key:
+                return None
+            status = "finalized" if data.get("closed") and str(data.get("umaResolutionStatus")).lower() == "resolved" else "closed" if data.get("closed") else "active"
+            prices = {str(name).casefold(): value for name, _, value in feeds._gamma_outcomes(data)}
+            outcome = next((name for name, other in (("yes", "no"), ("no", "yes")) if prices.get(name) == 1 and prices.get(other) == 0), "")
+            end = _timestamp(data.get("resolvedAt") or data.get("closedTime"))
+            clock = _timestamp(data.get("updatedAt")) or seen
+            yes_bid, yes_ask = _probability(data.get("bestBid")), _probability(data.get("bestAsk"))
+            no_bid = 1 - yes_ask if yes_ask is not None and data.get("enableOrderBook") and prices.keys() == {"yes", "no"} else None
+            no_ask = 1 - yes_bid if yes_bid is not None and data.get("enableOrderBook") and prices.keys() == {"yes", "no"} else None
+            reference = prices.get("yes")
+        else:
+            return None
+    except (feeds.SourceError, AttributeError, KeyError, ValueError):
+        return None
+    resolution = None
+    if end and end <= seen and outcome in {"yes", "no", "void"} and status in {"finalized", "settled"}:
+        resolution = {"source": source, "key": key, "outcome": outcome, "resolved_at": end.isoformat(),
+                      "available_at": seen.isoformat(), "evidence_url": position.get("url") or query}
+    active = str(status).lower() in {"active", "open", "trading"}
+    mark = None
+    if active and clock <= seen:
+        mark = {"source": source, "key": key, "quote_at": clock.isoformat(), "quote": reference,
+                "yes_bid": yes_bid, "yes_ask": yes_ask, "no_bid": no_bid, "no_ask": no_ask}
+    return resolution, mark

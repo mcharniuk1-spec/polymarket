@@ -16,6 +16,7 @@ const pages = {
 };
 const route = pages[location.pathname.replace(/\/$/, "")] || pages["/betting"];
 const state = { payload: null, pending: false, decision: "", decisionFilter: "", slot: "", graphType: "", graphNode: "", trend: "", zoom: 1, nodes: [], edges: [], hits: [] };
+const replayState = { payload: null, pending: false, expanded: new Set() };
 
 function element(tag, klass = "", value = "") {
   const node = document.createElement(tag);
@@ -366,6 +367,155 @@ function renderPortfolio(payload) {
   renderDecisions(payload);
   renderBenchmarks(payload.benchmarks);
   renderAudit(payload.audit, payload.sources);
+}
+
+function replayModel(model) {
+  return typeof model === "string" ? model : model?.name || model?.label || model?.id;
+}
+
+function replaySourceCounts(sources) {
+  if (Array.isArray(sources)) {
+    return combined(sources.map((source) => typeof source === "string" ? source : combined([
+      source.name || source.source, count(source.count ?? source.markets ?? source.reviewed),
+    ])));
+  }
+  if (sources && typeof sources === "object") {
+    return combined(Object.entries(sources).map(([name, value]) => combined([name, count(value?.count ?? value?.markets ?? value)])));
+  }
+  return numeric(sources) ? count(sources) : "";
+}
+
+function replayMarkBasis(basis) {
+  const mode = typeof basis === "string" ? basis.toLowerCase() : "";
+  if (mode === "bid" || mode === "same_side_bid" || mode === "executable_bid" || mode.endsWith("_bid")) return "Same-side bid";
+  if (mode === "cost_no_current_mark") return "Unmarked · carried at cost";
+  if (mode === "unmarked" || !mode) return "Unmarked";
+  return "Indicative · " + label(mode.replace(/^indicative_/, ""));
+}
+
+function replayOpenGroup(row) {
+  if (!numeric(row.mark_price)) return "unmarked";
+  if (["better", "worse", "flat", "unmarked"].includes(row.mark_status)) return row.mark_status;
+  const movement = numeric(row.market_value) && numeric(row.stake) ? row.market_value - row.stake :
+    row.mark_change_pp ?? (numeric(row.entry_price) ? (row.mark_price - row.entry_price) * 100 : null);
+  if (!numeric(movement)) return "unmarked";
+  if (Math.abs(movement) < 1e-8) return "flat";
+  return movement > 0 ? "better" : "worse";
+}
+
+function replayOpenPositions(positions, summary) {
+  const root = $("replay-open-groups");
+  root.replaceChildren();
+  const headings = {
+    better: "Marked above cost", worse: "Marked below cost", flat: "Marked at cost", unmarked: "Unmarked",
+  };
+  const groups = { better: [], worse: [], flat: [], unmarked: [] };
+  for (const row of positions) groups[replayOpenGroup(row)].push(row);
+  metrics("replay-open-summary", [
+    ["Open positions", count(summary.open ?? positions.length)],
+    ["Marked at bid", count(summary.marked_at_bid)], ["Indicative marks", count(summary.marked_indicative)],
+    ...Object.entries(headings).map(([key, title]) => [title, count(summary[key] ?? groups[key].length)]),
+  ]);
+  if (!positions.length) {
+    root.append(element("p", "empty", "No open positions are listed in this replay report."));
+    return;
+  }
+  for (const [key, title] of Object.entries(headings)) {
+    const rows = groups[key];
+    if (!rows.length) continue;
+    const disclosure = element("details", "reveal");
+    const details = element("div");
+    details.id = "replay-mark-" + key;
+    disclosure.open = replayState.expanded.has(key);
+    disclosure.addEventListener("toggle", () => {
+      if (disclosure.open) replayState.expanded.add(key);
+      else replayState.expanded.delete(key);
+    });
+    disclosure.append(element("summary", "", title + " (" + count(rows.length) + ")"), details);
+    root.append(disclosure);
+    table(details.id, ["Market", "Venue", "Side", "Stake", "Entry price", "Entered (UTC)", "Entry quote (UTC)", "Latest same-side quote", "Mark basis", "Mark quote (UTC)", "Change", "Marked value"], rows.map((row) => [
+      link(row.title || row.key, row.url), row.source, row.side, money(row.stake), percentage(row.entry_price),
+      stamp(row.opened_at), stamp(row.quote_at), percentage(row.mark_price), replayMarkBasis(row.mark_basis), stamp(row.mark_at),
+      numeric(row.mark_price) ? number(row.mark_change_pp ?? (numeric(row.entry_price) ? 100 * (row.mark_price - row.entry_price) : null), " pp") : "—",
+      money(row.market_value),
+    ]), "No positions in this group.", 12);
+  }
+}
+
+function renderReplay(report) {
+  const summary = report.summary || {};
+  const status = label(report.status);
+  $("replay-status").textContent = combined(["Replay " + status, report.as_of ? stamp(report.as_of) : ""]);
+  $("replay-report").hidden = false;
+  const positions = list(report.positions);
+  const rounds = [...list(report.rounds)].sort((a, b) => readDate(a.as_of) - readDate(b.as_of));
+  const placed = summary.placed ?? report.positions_total;
+  const markedOpen = summary.marked_open_value ??
+    (numeric(summary.marked_equity) && numeric(summary.cash) ? summary.marked_equity - summary.cash : null);
+  const staked = summary.staked ?? summary.total_staked ??
+    (numeric(placed) && placed === positions.length && positions.every((row) => numeric(row.stake))
+      ? positions.reduce((total, row) => total + row.stake, 0) : null);
+  metrics("replay-balances", [
+    ["Starting bankroll", money(summary.starting_cash)], ["Cash balance", money(summary.cash)], ["Total staked", money(staked)],
+    ["Open positions at cost", money(summary.open_cost)], ["Marked open value", money(markedOpen)], ["Equity at cost", money(summary.cost_equity)],
+    ["Marked equity", money(summary.marked_equity), true], ["Realized P&L", money(summary.realized_pnl)],
+  ], true);
+  const historical = rounds.filter((row) => String(row.kind).startsWith("historical") && numeric(row.target_count));
+  const quotas = [...new Set(historical.map((row) => row.target_count))];
+  metrics("replay-targets", [
+    ["Rounds", count(summary.round_count ?? rounds.length)], ["Funded rounds", count(summary.funded_rounds)],
+    ["Review attempts", count(summary.reviewed)], ["Distinct contracts", count(summary.unique_reviewed)], ["Forecasts", count(summary.forecasted)],
+    ["Target rate", percentage(summary.target)], ["Historical quota per round", quotas.length === 1 ? count(quotas[0]) : ""],
+    ["Total entry quota", count(summary.total_quota)], ["Positions placed", count(placed)],
+    ["Entries with zero or negative edge", count(summary.nonpositive_edge_placements)],
+    ["Settled", count(summary.settled)], ["Wins", count(summary.won)], ["Losses", count(summary.lost)], ["Voids", count(summary.void)],
+    ["Settlement payouts", money(summary.payout ?? summary.settled_payout)],
+  ].filter(([, value]) => value && value !== "—"));
+  const listed = numeric(report.positions_total) && report.positions_total > positions.length
+    ? "Displaying " + count(positions.length) + " of " + count(report.positions_total) + " positions published in summary totals." : "";
+  $("replay-balance-note").textContent = combined([
+    listed, summary.unmarked > 0 ? "Unmarked positions are carried at cost in marked equity." : "",
+    ...list(report.limitations).filter((value) => typeof value === "string"),
+  ]);
+  const form = replayModel(report.model);
+  table("replay-rounds", ["Round (UTC)", "Data basis", "Reviewed", "Forecasted", "Quota", "Placed", "Settled", "Available headlines", "Training sample", "Model", "Sources", "Cash", "Open cost", "Marked equity"], rounds.map((row) => [
+    stamp(row.as_of), label(row.kind), count(row.reviewed), count(row.forecasted), count(row.target_count), count(row.placed), count(row.settled),
+    count(row.available_news), count(row.trained), label(replayModel(row.model) || form),
+    replaySourceCounts(row.sources ?? row.venue_counts ?? row.source_counts ?? row.market_sources),
+    money(row.cash), money(row.open_cost), money(row.marked_equity),
+  ]), "No replay rounds have been published.", 12);
+  const sourcesNode = $("replay-sources");
+  sourcesNode.replaceChildren();
+  const references = referenceList(report.sources);
+  if (references) sourcesNode.append(references);
+  if (typeof report.model?.method === "string") textLine(sourcesNode, report.model.method);
+  replayOpenPositions(positions.filter((row) => row.status === "open"), summary);
+  const settled = positions.filter((row) => ["won", "lost", "void", "settled", "resolved"].includes(row.status));
+  table("replay-settlements", ["Market", "Venue", "Side", "Result", "Stake", "Entry price", "Payout", "Realized P&L", "Resolved (UTC)", "Outcome source"], settled.map((row) => [
+    link(row.title || row.key, row.url), row.source, row.side, stateCell(row.status), money(row.stake), percentage(row.entry_price),
+    money(row.payout), money(row.realized_pnl), stamp(row.resolved_at ?? row.settled_at),
+    row.evidence_url ? link("Official outcome ↗", row.evidence_url) : "",
+  ]), "No settled positions are listed in this replay report.", 12);
+}
+
+async function refreshReplay(force = false) {
+  if (route[0] !== "portfolio" || replayState.pending || (!force && document.hidden)) return;
+  replayState.pending = true;
+  try {
+    const response = await fetch("/api/research?view=paper-replay", { cache: "no-store", signal: AbortSignal.timeout(18000) });
+    if (!response.ok) throw new Error("Replay report unavailable");
+    const body = await response.json();
+    const report = body?.report ?? body;
+    if (!report || report.virtual_only !== true || !report.summary) throw new Error("Replay report unavailable");
+    renderReplay(report);
+    replayState.payload = report;
+  } catch {
+    $("replay-status").textContent = replayState.payload
+      ? "Replay refresh unavailable. Showing the report from " + stamp(replayState.payload.as_of) + "."
+      : "The historical replay report is currently unavailable.";
+  } finally {
+    replayState.pending = false;
+  }
 }
 
 function decisionKey(row) {
@@ -1119,7 +1269,10 @@ for (const tab of document.querySelectorAll(".tabs a")) {
   if (tab.dataset.page === route[0]) tab.setAttribute("aria-current", "page");
 }
 for (const page of document.querySelectorAll(".page")) page.hidden = page.id !== route[0];
-$("refresh-zeta").addEventListener("click", () => refresh(true));
+$("refresh-zeta").addEventListener("click", () => {
+  void refresh(true);
+  void refreshReplay(true);
+});
 $("evidence-canvas").addEventListener("click", (event) => {
   const rect = event.currentTarget.getBoundingClientRect();
   const chosen = state.hits.find((item) => Math.hypot(event.clientX - rect.left - item.x, event.clientY - rect.top - item.y) <= item.radius + 6);
@@ -1131,6 +1284,10 @@ $("graph-zoom-reset").addEventListener("click", () => { state.zoom = 1; drawGrap
 const observer = new ResizeObserver(drawGraph);
 observer.observe($("graph-stage"));
 void refresh();
+void refreshReplay();
 setInterval(() => {
-  if (!document.activeElement?.closest(".page")) void refresh();
+  if (!document.activeElement?.closest(".page")) {
+    void refresh();
+    void refreshReplay();
+  }
 }, 120000);

@@ -44,6 +44,36 @@
       </nav>
 
       <section id="portfolio" class="page" aria-label="Portfolio">
+        <section class="panel replay" id="historical-paper-replay" aria-labelledby="paper-replay-title">
+          <div class="section-head">
+            <div><h2 id="paper-replay-title">Historical paper replay</h2><p class="caption">Virtual positions reconstructed from recorded market data.</p></div>
+            <a href="#validated-portfolio" class="text-link">Go to validated paper portfolio ↓</a>
+          </div>
+          <p id="replay-status" class="caption" role="status">Loading replay report…</p>
+          <div id="replay-report" hidden>
+            <div id="replay-balances" class="metrics" aria-label="Historical replay balances"></div>
+            <div id="replay-targets"></div>
+            <p id="replay-balance-note" class="caption"></p>
+            <section class="replay-section" aria-labelledby="replay-rounds-title">
+              <div class="section-head"><div><h3 id="replay-rounds-title">Replay rounds</h3><p class="caption">Ordered from earliest to latest.</p></div></div>
+              <div id="replay-rounds"></div>
+              <div id="replay-sources"></div>
+            </section>
+            <section class="replay-section" aria-labelledby="replay-open-title">
+              <div class="section-head"><div><h3 id="replay-open-title">Open positions</h3><p class="caption">Latest recorded quote for the same side. A bid is the preferred mark. Indicative marks carry a separate label.</p></div></div>
+              <div id="replay-open-summary"></div>
+              <div id="replay-open-groups"></div>
+            </section>
+            <section class="replay-section" aria-labelledby="replay-settlements-title">
+              <div class="section-head"><h3 id="replay-settlements-title">Settled positions</h3></div>
+              <div id="replay-settlements"></div>
+            </section>
+          </div>
+        </section>
+        <header class="validated-portfolio" id="validated-portfolio">
+          <h2>Validated paper portfolio</h2>
+          <p class="caption">The live screening policy applies evidence, model qualification, quote and exposure checks before entry.</p>
+        </header>
         <div id="portfolio-summary" class="metrics" aria-label="Portfolio balances"></div>
         <div class="layout">
           <section class="panel" aria-labelledby="gate-title">

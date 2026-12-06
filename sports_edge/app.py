@@ -132,10 +132,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"status": "invalid_country"}, 400)
         if route == "/api/research":
             view = parse_qs(parsed.query).get("view")
-            if view in (["zeta"], ["zeta-universe"]):
+            if view in (["zeta"], ["zeta-universe"], ["paper-replay"]):
                 from .research_zeta import read_public_snapshot
 
-                return self._send_json(read_public_snapshot(listings=view == ["zeta-universe"]))
+                return self._send_json(read_public_snapshot(listings=view == ["zeta-universe"], replay=view == ["paper-replay"]))
             return self._send_json(research_dashboard_payload(summary=True))
         if route == "/styles.css":
             return self._send_file(WEB_DIR / "styles.css", "text/css; charset=utf-8")
