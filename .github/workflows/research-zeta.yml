@@ -3,7 +3,13 @@ name: Zeta Hourly Paper Research
 on:
   schedule:
     - cron: '23 * * * *'
+    - cron: '49 * * * *'
   workflow_dispatch:
+    inputs:
+      report_only:
+        description: Reconcile the published paper report without processing a slot
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,7 +31,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install 'psycopg[binary]==3.2.9'
       - name: Load prior virtual ledger
         run: |
           set -euo pipefail
@@ -34,6 +39,7 @@ jobs:
             git fetch --no-tags origin refs/heads/zeta-state
             git show FETCH_HEAD:state.json > "$prior"
             test -s "$prior"
+            git show FETCH_HEAD:zeta.json > "$RUNNER_TEMP/zeta-snapshot-prior.json"
             if git cat-file -e FETCH_HEAD:listings.json 2>/dev/null; then
               git show FETCH_HEAD:listings.json > "$RUNNER_TEMP/zeta-listing-prior.json"
             fi
@@ -42,15 +48,28 @@ jobs:
             test "$code" -eq 2
             touch "$prior"
           fi
-      - name: Analyze sources and simulate a slot
+      - name: Analyze a slot or reconcile the published report
         id: run
         env:
-          RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
+          RESEARCH_DATABASE_URL: ${{ inputs.report_only != true && secrets.RESEARCH_DATABASE_URL || '' }}
+          REPORT_ONLY: ${{ inputs.report_only == true }}
         run: |
           set -euo pipefail
-          python -m sports_edge.research_zeta --output "$RUNNER_TEMP/zeta" --prior "$RUNNER_TEMP/zeta-prior.json" \
-            --listing-prior "$RUNNER_TEMP/zeta-listing-prior.json" \
-            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          args=(--output "$RUNNER_TEMP/zeta" --prior "$RUNNER_TEMP/zeta-prior.json"
+                --listing-prior "$RUNNER_TEMP/zeta-listing-prior.json")
+          if [[ "$REPORT_ONLY" == true ]]; then
+            args+=(--report-only "$RUNNER_TEMP/zeta-snapshot-prior.json")
+          else
+            slot="$(date -u +%Y-%m-%dT%H:00:00+00:00)"
+            if [[ -s "$RUNNER_TEMP/zeta-prior.json" ]] &&
+               jq -e --arg slot "$slot" 'any(.slots[]; .slot_id == $slot)' "$RUNNER_TEMP/zeta-prior.json" >/dev/null; then
+              echo 'Zeta: slot already published.'
+              exit 0
+            fi
+            python -m pip install 'psycopg[binary]==3.2.9'
+            args+=(--run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+          fi
+          python -m sports_edge.research_zeta "${args[@]}"
           if [[ -s "$RUNNER_TEMP/zeta/zeta.json" ]]; then
             echo "published_slot=true" >> "$GITHUB_OUTPUT"
           fi
@@ -76,12 +95,16 @@ jobs:
           name: zeta-hourly-snapshot
           path: ${{ runner.temp }}/zeta
       - name: Append the checked public state
+        env:
+          REPORT_ONLY: ${{ inputs.report_only == true }}
         run: |
           set -euo pipefail
           src="$RUNNER_TEMP/zeta"
           jq -e '.schema == 1 and .paper_only == true and (.slots | length > 0)' "$src/zeta.json" >/dev/null
           jq -e '.schema == 1 and .paper_only == true and (.ledger | type == "array")' "$src/state.json" >/dev/null
           jq -e '.schema == 1 and (.rows | type == "array")' "$src/listings.json" >/dev/null
+          slot="$(jq -er '.slot_id' "$src/zeta.json")"
+          jq -e --arg slot "$slot" '.slots[0].slot_id == $slot' "$src/state.json" >/dev/null
           prior="$(cat "$src/prior.sha256")"
           if git ls-remote --exit-code origin refs/heads/zeta-state >/dev/null; then
             git fetch --no-tags origin refs/heads/zeta-state
@@ -94,7 +117,15 @@ jobs:
             test "$prior" = empty
             git switch --orphan zeta-state
           fi
+          if [[ "$REPORT_ONLY" == true ]]; then
+            cmp state.json "$src/state.json"
+            cmp listings.json "$src/listings.json"
+          fi
           cp "$src/zeta.json" "$src/state.json" "$src/listings.json" .
           git add -- zeta.json state.json listings.json
+          if git diff --cached --quiet; then
+            echo 'Zeta: public report unchanged.'
+            exit 0
+          fi
           git -c user.name='Zeta Research' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Zeta paper snapshot $GITHUB_RUN_ID"
           git push origin HEAD:refs/heads/zeta-state

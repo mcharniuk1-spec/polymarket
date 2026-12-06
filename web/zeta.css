@@ -94,6 +94,10 @@ tr:last-child td { border-bottom: 0; }
 .slot-picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(112px, 100%), 1fr)); gap: 6px; padding-bottom: 12px; }
 .slot-button { display: grid; gap: 3px; text-align: left; }
 .slot-button small { font-size: 11px; }
+.slot-gaps { margin: 0 0 12px; padding-inline-start: 20px; font-size: 13px; }
+#slot-cadence .inline-metrics { margin-bottom: 0; }
+#slot-metrics { margin-top: 12px; margin-bottom: 4px; }
+#slot-metrics-note, #performance-note { margin-bottom: 10px; }
 .detail-card { margin-top: 13px; border-top: 1px solid var(--line); padding-top: 13px; }
 .detail-card p { margin: 7px 0; }
 .factor-list { list-style: none; margin: 6px 0 0; padding: 0; }

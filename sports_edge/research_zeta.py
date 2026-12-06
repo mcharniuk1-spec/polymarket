@@ -418,6 +418,58 @@ def _validate_prior(payload):
     return state
 
 
+
+def _add_portfolio_report(snapshot: dict, state: dict) -> None:
+    """Describe the recorded slot cadence and cost-basis equity without filling missing hours."""
+    slots = state["slots"]
+    latest = _timestamp(snapshot["slot_id"])
+    if not slots or snapshot["slot_id"] != slots[0]["slot_id"] or latest is None:
+        raise ValueError("The published snapshot and ledger are from different slots")
+    observed = {_timestamp(slot["slot_id"]) for slot in slots}
+    if None in observed or latest != max(observed) or len(observed) != len(slots):
+        raise ValueError("The published slot history is invalid")
+    begin = max(min(observed), latest - timedelta(hours=HISTORY_HOURS - 1))
+    window_hours = int((latest - begin) / timedelta(hours=1)) + 1
+    expected = [begin + timedelta(hours=offset) for offset in range(window_hours)]
+    missing = [hour.isoformat() for hour in expected if hour not in observed]
+    published = window_hours - len(missing)
+    snapshot["cadence"] = {
+        "window_hours": window_hours, "expected_slots": window_hours, "published_slots": published,
+        "missing_slots": len(missing), "coverage_rate": published / window_hours,
+        "from_slot": begin.isoformat(), "through_slot": latest.isoformat(), "missing_slot_ids": missing,
+    }
+
+    portfolio = snapshot["portfolio"]
+    # For older slots, a verified empty lifetime ledger proves the balance stayed at its initial value.
+    empty_book = not state["ledger"] and all(row.get("opened") == row.get("settled") == 0 for row in slots)
+    history = []
+    for row in reversed(slots):
+        balance = row.get("portfolio_at_slot")
+        if balance is None and empty_book:
+            balance = {"cash": snapshot["policy"]["starting_bankroll"],
+                       "marked_equity": snapshot["policy"]["starting_bankroll"]}
+        if balance is not None:
+            history.append({"as_of": row["as_of"], **balance})
+    if not history or history[-1]["as_of"] != snapshot["as_of"]:
+        history.append({"as_of": snapshot["as_of"], "cash": portfolio["cash"],
+                        "marked_equity": portfolio["marked_equity"]})
+    portfolio["history"] = history
+
+
+def _refresh_portfolio_report(snapshot: dict, state: dict) -> None:
+    """Reconcile the current paper ledger at the snapshot clock, without screening or settling contracts."""
+    if snapshot.get("schema") != 1 or snapshot.get("paper_only") is not True:
+        raise ValueError("Invalid published research snapshot")
+    old_slots = snapshot.get("slots")
+    if old_slots != state["slots"] or not old_slots or snapshot.get("as_of") != old_slots[0]["as_of"]:
+        raise ValueError("The published snapshot and ledger are from different slots")
+    result = evaluate_portfolio((), state["ledger"], as_of=snapshot["as_of"],
+                                slot_id=snapshot["slot_id"], processed_slots=[snapshot["slot_id"]])
+    for key in ("portfolio", "performance"):
+        snapshot[key] = result[key]
+    _add_portfolio_report(snapshot, state)
+
+
 def run(previous: dict, *, now: datetime | None = None, fresh_input=None, database_input=None, public_input=None,
         resolution_input=None):
     explicit_clock = now is not None
@@ -462,6 +514,7 @@ def run(previous: dict, *, now: datetime | None = None, fresh_input=None, databa
             "coverage_rate": len(result["new_positions"]) / len(candidates) if candidates else None,
             "status": "ready" if len(candidates) >= 200 and ready_venues == set(VENUES) and audit["news"]["live_articles"] >= 200 else "partial",
             "sources": source_results[:2],
+            "portfolio_at_slot": {key: result["portfolio"][key] for key in ("cash", "marked_equity")},
             "articles": audit["news"]["indexed"], "current_articles": audit["news"]["live_articles"],
             "matched_articles": audit["news"]["matched_articles"]}
     slots = [slot, *previous["slots"][:HISTORY_HOURS - 1]]
@@ -509,6 +562,7 @@ def run(previous: dict, *, now: datetime | None = None, fresh_input=None, databa
     public.update(schema=1, as_of=now.isoformat(), slot_id=slot_id, paper_only=True, status=slot["status"],
                   sources=source_results, slots=slots, runs=slots, graph=graph, audit=audit,
                   reasons=reasons, benchmarks=benchmarks, positions=sorted(ledger, key=lambda row: row["opened_at"], reverse=True)[:200])
+    _add_portfolio_report(public, state)
     return public, state
 
 
@@ -524,10 +578,24 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--prior", type=Path)
     parser.add_argument("--listing-prior", type=Path)
+    parser.add_argument("--report-only", type=Path, help="Reconcile a previously published snapshot without a new slot")
     parser.add_argument("--run-url", help="Link to the GitHub Actions run that published the slot")
     args = parser.parse_args()
     prior = args.prior.read_bytes() if args.prior and args.prior.is_file() else fetch_document(PAPER_STATE_URL)
     state = _validate_prior(prior)
+    if args.report_only is not None:
+        snapshot = json.loads(args.report_only.read_bytes())
+        _refresh_portfolio_report(snapshot, state)
+        listings = args.listing_prior.read_bytes()
+        if not listings or len(listings) > MAX_SNAPSHOT_BYTES:
+            raise ValueError("Invalid prior listing catalog")
+        args.output.mkdir(parents=True, exist_ok=True)
+        _write(args.output / "zeta.json", snapshot)
+        (args.output / "state.json").write_bytes(prior)
+        (args.output / "listings.json").write_bytes(listings)
+        (args.output / "prior.sha256").write_text(hashlib.sha256(prior).hexdigest(), encoding="utf-8")
+        print("Zeta: reporting metadata reconciled. The paper ledger is unchanged.")
+        return 0
     now = datetime.now(timezone.utc)
     slot_id = now.replace(minute=0, second=0, microsecond=0).isoformat()
     if any(slot["slot_id"] == slot_id for slot in state["slots"]):

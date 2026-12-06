@@ -207,12 +207,13 @@ def _assess(row, identity, category, as_of):
         reasons.append("maturity_outside_window")
     if not event:
         reasons.append("event_identity_missing")
-    if review.get("status") != "validated" or probability is None:
+    qualified_review = review.get("status") == "validated" and probability is not None
+    if not qualified_review:
         reasons.append("validated_review_missing")
     if reviewed_at is None or not as_of - MAX_REVIEW_AGE <= reviewed_at <= as_of:
         reasons.append("review_not_fresh")
-    holdout_qualified = review.get("status") == "validated" and review.get("confidence") == "holdout_qualified"
-    if not holdout_qualified and (confidence is None or confidence < MIN_CONFIDENCE):
+    holdout_qualified = qualified_review and review.get("confidence") == "holdout_qualified"
+    if qualified_review and not holdout_qualified and (confidence is None or confidence < MIN_CONFIDENCE):
         reasons.append("review_confidence_insufficient")
     supplied_sources = review.get("independent_source_count")
     if isinstance(supplied_sources, int) and not isinstance(supplied_sources, bool):
@@ -287,6 +288,7 @@ def _ledger(ledger, as_of):
                 verified = _settlement(row, [{"outcome": outcome, "resolved_at": settled, "url": row.get("settlement_url")}], as_of)
                 if not verified or verified["status"] != status or _decimal(verified["payout"]) != _decimal(row.get("payout")):
                     raise ValueError("Virtual ledger payout conflicts with official outcome")
+                row = verified
         if pos_id in positions:
             old = positions[pos_id]
             fields = ("source", "key", "opened_at", "slot_id", "stake", "entry_price", "side", "event_key", "maturity_week")
@@ -379,7 +381,8 @@ def evaluate_portfolio(candidates: Iterable[dict], ledger: Iterable[dict] = (), 
     state_values = list(state.values())
     open_positions = [position for position in state_values if position["status"] == "open"]
     realized = [position for position in state_values if position["status"] in FINAL_STATUSES]
-    cash = STARTING_BANKROLL - STAKE * len(state_values) + sum((_decimal(position["payout"]) for position in realized), Decimal("0.00"))
+    settled_payout = sum((_decimal(position["payout"]) for position in realized), Decimal("0.00"))
+    cash = STARTING_BANKROLL - STAKE * len(state_values) + settled_payout
     day_spend = STAKE * sum(_time(position["opened_at"]).date() == now.date() for position in state_values)
     exposure = STAKE * len(open_positions)
     global_capacity = 0 if replay else max(0, int(min(cash - RESERVE, OPEN_CAP - exposure, DAY_CAP - day_spend) // STAKE))
@@ -440,10 +443,14 @@ def evaluate_portfolio(candidates: Iterable[dict], ledger: Iterable[dict] = (), 
     won = sum(position["status"] == "won" for position in realized)
     lost = sum(position["status"] == "lost" for position in realized)
     void = len(realized) - won - lost
-    pnl = cash + exposure - STARTING_BANKROLL
+    total_positions = len(state_values) + len(new_positions)
+    settled_stake = STAKE * len(realized)
+    pnl = settled_payout - settled_stake
+    reserved_cash = max(Decimal("0"), min(cash, RESERVE))
     return {"status": "already_processed" if replay else "ready", "as_of": now.isoformat(), "slot_id": slot, "paper_only": True,
             "policy": _result_policy(),
-            "portfolio": {"cash": float(cash), "available_cash": float(max(0, cash - RESERVE)), "open_exposure": float(exposure),
+            "portfolio": {"cash": float(cash), "reserved_cash": float(reserved_cash),
+                          "available_cash": float(max(Decimal("0"), cash - reserved_cash)), "open_exposure": float(exposure),
                           "marked_equity": float(cash + exposure), "equity_basis": "open_stakes_at_cost",
                           "open_positions": len(open_positions) + len(new_positions),
                           "daily_staked": float(day_spend), "realized_pnl": float(pnl)},
@@ -457,5 +464,9 @@ def evaluate_portfolio(candidates: Iterable[dict], ledger: Iterable[dict] = (), 
                          "reason_counts": dict(sorted(Counter(code for item in decisions for code in item["reason_codes"]).items())),
                          "excluded_counts": excluded},
             "performance": {"settled": len(realized), "wins": won, "losses": lost, "voids": void, "win_rate_denominator": won + lost,
-                            "win_rate": won / (won + lost) if won + lost else None, "realized_pnl": float(pnl)},
-            "decisions": decisions, "new_positions": new_positions, "settlements": settlements}
+                            "win_rate": won / (won + lost) if won + lost else None, "realized_pnl": float(pnl),
+                            "total_positions": total_positions, "total_staked": float(STAKE * total_positions),
+                            "settled_stake": float(settled_stake), "settled_payout": float(settled_payout),
+                            "settled_roi": float(pnl / settled_stake) if settled_stake else None},
+            "decisions": decisions, "new_positions": new_positions, "settlements": settlements,
+            "ledger": [*state_values, *new_positions]}

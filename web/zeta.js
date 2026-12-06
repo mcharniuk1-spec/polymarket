@@ -203,11 +203,14 @@ function renderBatch(payload) {
   const coverage = payload.coverage || {};
   const target = coverage.target ?? payload.policy?.coverage_target;
   const rate = coverage.approved_rate;
+  const capacity = coverage.max_new_positions_by_global_caps;
+  const capRate = numeric(capacity) && coverage.analyzed > 0 ? capacity / coverage.analyzed : null;
   $("batch-date").textContent = combined([payload.slot_id ? "Batch " + payload.slot_id : "", payload.as_of ? stamp(payload.as_of) : ""]);
   metrics("batch-metrics", [
     ["Reviewed", count(coverage.analyzed ?? coverage.reviewed)], ["Eligible", count(coverage.eligible)],
     ["Approved", count(coverage.approved)], ["Approval rate", percentage(rate)], ["Rate target", percentage(target)],
     ["Approvals required", count(coverage.required_approvals)], ["Approval shortfall", count(coverage.approval_shortfall)],
+    ["Capacity before screening", count(capacity)],
   ]);
   const gates = $("gate-list");
   gates.replaceChildren();
@@ -236,12 +239,17 @@ function renderBatch(payload) {
       checklist.append(item);
     }
     gates.append(checklist);
+    if (!entries.length) textLine(gates, "A contract can fail more than one check.");
   } else if (!numeric(rate)) {
     gates.append(element("p", "empty", "Batch screening evidence is unavailable."));
   }
   if (numeric(coverage.approval_upper_bound) && numeric(coverage.required_approvals) && coverage.approval_upper_bound < coverage.required_approvals) {
-    textLine(gates, "Eligibility and exposure limits set an approval ceiling of " + count(coverage.approval_upper_bound) +
+    textLine(gates, "Eligibility and risk caps set an approval ceiling of " + count(coverage.approval_upper_bound) +
       ". The batch target required " + count(coverage.required_approvals) + ".");
+  }
+  if (numeric(capRate) && numeric(target) && capRate < target) {
+    textLine(gates, "Even if every reviewed contract were eligible, the reserve, exposure, and daily stake limits allowed at most " +
+      count(capacity) + " new positions, or " + percentage(capRate) + " of reviewed contracts.");
   }
   const policy = payload.policy || {};
   metrics("policy-limits", [
@@ -304,32 +312,48 @@ function renderPortfolio(payload) {
   const portfolio = payload.portfolio || {};
   const policy = payload.policy || {};
   const performance = payload.performance || {};
+  const settled = performance.settled;
+  const ledger = [portfolio.positions, payload.positions, portfolio.open_positions, payload.new_positions].find(Array.isArray) || [];
+  const hasPublicLedger = Array.isArray(payload.positions);
   metrics("portfolio-summary", [
-    ["Paper equity", money(portfolio.marked_equity), true],
-    ["Available cash", money(portfolio.available_cash ?? portfolio.cash)],
+    ["Paper equity at cost", money(portfolio.marked_equity), true],
+    ["Cash balance", money(portfolio.cash)],
+    ["Cash reserve", money(policy.reserve)],
+    ["Cash above reserve", money(portfolio.available_cash)],
     ["Open exposure", money(portfolio.open_exposure)],
     ["Starting bankroll", money(policy.starting_bankroll)],
     ["Stake per position", money(policy.stake)],
   ], true);
   metrics("performance-metrics", [
-    ["Settled", count(performance.settled)], ["Wins", count(performance.wins)], ["Losses", count(performance.losses)],
-    ["Win rate", percentage(performance.win_rate)], ["Voids", count(performance.voids)], ["Realized P&L", money(performance.realized_pnl ?? portfolio.realized_pnl)],
+    ["Positions opened", count(performance.total_positions ?? (settled === 0 && portfolio.open_positions === 0 ? 0 : null))],
+    ["Settled", count(settled)], ["Wins", count(performance.wins)], ["Losses", count(performance.losses)], ["Voids", count(performance.voids)],
+    ["Win rate", percentage(performance.win_rate)], ["Settled ROI", percentage(performance.settled_roi)],
+    ["Total staked", money(performance.total_staked)], ["Settled stakes", money(performance.settled_stake)],
+    ["Settlement payouts", money(performance.settled_payout)], ["Realized P&L", money(performance.realized_pnl ?? portfolio.realized_pnl)],
   ]);
-  curve("portfolio-chart", portfolio.history || performance.equity_history || payload.runs);
+  $("performance-note").textContent = settled === 0 ? "Win rate and settled ROI need completed positions." :
+    numeric(settled) ? "Win rate uses wins and losses. Settled ROI is realized P&L divided by stakes in settled positions." : "";
+  curve("portfolio-chart", portfolio.history || performance.equity_history || payload.runs, {
+    title: "Paper equity at cost over time", missing: "The equity chart needs two published balance observations.",
+  });
   renderBatch(payload);
-  const current = list(portfolio.positions || portfolio.open_positions || payload.positions);
-  const fresh = current.length ? current : list(payload.new_positions);
   $("position-summary").textContent = combined([
-    numeric(portfolio.open_positions) ? count(portfolio.open_positions) + " open positions" : "",
-    !current.length && fresh.length ? "Positions opened in this batch" : "",
+    numeric(portfolio.open_positions) ? count(portfolio.open_positions) + (portfolio.open_positions === 1 ? " open position" : " open positions") : "",
+    hasPublicLedger ? "Up to 200 most recently opened positions" : ledger.length ? "Positions in the published snapshot" : "",
   ]);
-  table("positions-table", ["Market", "Status", "Side", "Entry price", "Stake", "Opened (UTC)"], fresh.map((row) => [
+  table("positions-table", ["Market", "Status", "Side", "Entry price", "Stake", "Opened (UTC)"], ledger.map((row) => [
     link(row.title || row.key, row.url), stateCell(row.status || "opened"), row.side, percentage(row.entry_price), money(row.stake), stamp(row.opened_at || row.entry_at),
   ]), "No simulated positions are available in this snapshot.");
-  table("settlements-table", ["Market", "Outcome", "Payout", "Realized P&L", "Settled (UTC)"], list(payload.settlements || portfolio.settlements).map((row) => [
-    link(row.title || row.key, row.url), row.result || row.resolved_outcome || row.outcome || row.status, money(row.payout),
-    money(row.realized_pnl ?? row.pnl ?? row.net_pnl), stamp(row.settled_at || row.resolved_at),
-  ]), "No settlements are recorded in the latest batch.");
+  const latestSettlements = list(payload.settlements || portfolio.settlements);
+  const settlements = new Map(ledger.filter((row) => row.settled_at).map((row) => [row.position_id || row.id || decisionKey(row), row]));
+  for (const row of latestSettlements) settlements.set(row.position_id || row.id || decisionKey(row), row);
+  $("settlements-scope").textContent = hasPublicLedger ? "Includes the latest batch and settlements visible in the recent position history." : "Latest batch settlements.";
+  table("settlements-table", ["Market", "Outcome", "Payout", "Realized P&L", "Settled (UTC)", "Result source"],
+    [...settlements.values()].sort((a, b) => String(b.settled_at ?? b.resolved_at).localeCompare(String(a.settled_at ?? a.resolved_at))).map((row) => [
+      link(row.title || row.key, row.url), row.result || row.resolved_outcome || row.outcome || row.status, money(row.payout),
+      money(row.realized_pnl ?? row.pnl ?? row.net_pnl), stamp(row.settled_at || row.resolved_at),
+      row.settlement_url ? link("Official result ↗", row.settlement_url) : "",
+    ]), "No settlements are available in the published history.");
   renderDecisions(payload);
   renderBenchmarks(payload.benchmarks);
   renderAudit(payload.audit, payload.sources);
@@ -337,6 +361,12 @@ function renderPortfolio(payload) {
 
 function decisionKey(row) {
   return [row.source, row.key].join("/");
+}
+
+function decisionBasis(row) {
+  if (row.review?.status === "validated") return "Qualified model";
+  if (row.review?.model === "venue_quote" || row.review?.confidence === "venue_baseline") return "Venue baseline";
+  return "Reported probability";
 }
 
 function showDecision(row, focus = false) {
@@ -349,11 +379,12 @@ function showDecision(row, focus = false) {
   const title = element("h3", "", row.title || row.key);
   title.tabIndex = -1;
   card.append(title);
-  const reason = typeof row.reason === "string" ? row.reason : list(row.reason_codes).map(label).join(" · ");
-  textLine(card, combined([label(row.status), label(row.action), reason]), "");
+  const reasonCodes = list(row.reason_codes);
+  const reasons = (reasonCodes.length ? reasonCodes : [row.reason]).map(label).join(" · ");
+  textLine(card, combined([label(row.status), label(row.action), reasons]), "");
   const values = element("dl", "inline-metrics");
   for (const [name, value] of [
-    ["Forecast", percentage(row.probability)], ["Venue quote", percentage(row.venue_quote)], ["Net edge", percentage(row.net_edge ?? row.edge, " pp")],
+    [decisionBasis(row), percentage(row.probability)], ["Venue quote", percentage(row.venue_quote)], ["Net edge", percentage(row.net_edge ?? row.edge, " pp")],
     ["Expected P&L", money(row.expected_pnl)], ["Limit price", percentage(row.limit_price)], ["Stake", money(row.stake)],
     ["Quote time", stamp(row.quote_at)], ["Contract close", stamp(row.close_at)],
   ]) {
@@ -407,10 +438,11 @@ function renderDecisions(payload) {
     $("decision-controls").querySelector("select")?.focus({ preventScroll: true });
   });
   const rows = all.filter((row) => !state.decisionFilter || row.status === state.decisionFilter);
-  table("decisions-table", ["Market", "Status", "Side", "Model probability", "Entry", "Net edge", "Reasons"], rows.map((row) => [
+  table("decisions-table", ["Market", "Status", "Side", "Probability and basis", "Test entry", "Net edge", "Primary reason"], rows.map((row) => [
     button(row.title || row.key || "Market", () => showDecision(row, true), "row-button"), stateCell(row.status), row.side,
-    percentage(row.probability), percentage(row.entry_price), percentage(row.net_edge ?? row.edge, " pp"),
-    row.reason || list(row.reason_codes).map(label).join(" · "),
+    numeric(row.probability) ? combined([percentage(row.probability), decisionBasis(row)]) : "—",
+    percentage(row.entry_price), percentage(row.net_edge ?? row.edge, " pp"),
+    label(row.reason || list(row.reason_codes)[0]),
   ]), "No market decisions match this snapshot.");
   showDecision(rows.find((row) => decisionKey(row) === state.decision));
 }
@@ -457,7 +489,7 @@ function renderBenchmarks(benchmarks = {}) {
 }
 
 function sourceRows(id, rows, message) {
-  table(id, ["Source", "Status", "Markets", "Headlines", "Detail"], list(rows).map((source) => [
+  table(id, ["Source", "Status", "Retrieved contracts", "Collected headlines", "Detail"], list(rows).map((source) => [
     source.name || source.source, stateCell(source.status), count(source.markets), count(source.articles), source.detail,
   ]), message);
 }
@@ -579,19 +611,32 @@ function renderAudit(audit = {}, sources) {
 }
 
 function slotTime(row) {
-  return row.as_of || row.slot_id || "";
+  return row.slot_id || row.as_of || "";
+}
+
+function slotRun(row) {
+  const url = row?.run_url;
+  return typeof url === "string" && /^https:\/\/github\.com\/mcharniuk1-spec\/polymarket\/actions\/runs\/\d+$/.test(url)
+    ? link("Actions run ↗", url)
+    : "—";
 }
 
 function chooseSlot(row, payload, rows) {
   state.slot = row?.slot_id || "";
   const time = $("selected-slot-time");
-  time.textContent = row ? stamp(slotTime(row)) : "";
+  time.textContent = row ? combined([stamp(slotTime(row)), row.as_of ? "Published " + stamp(row.as_of) : ""]) : "";
+  const actions = $("selected-slot-run");
+  actions.replaceChildren();
+  const run = slotRun(row);
+  if (run instanceof Node) actions.append(run);
   if (!row) {
     empty("slot-detail", "No hourly batch has been published.");
   } else {
     metrics("slot-detail", [
       ["Reviewed", count(row.reviewed ?? row.analyzed)], ["Eligible", count(row.eligible)],
       ["Opened", count(row.opened)], ["Settled", count(row.settled)], ["Approval rate", percentage(row.coverage_rate)],
+      ["Indexed headlines", count(row.articles)], ["Headlines collected", count(row.current_articles)],
+      ["Linked headlines", count(row.matched_articles)],
       ["Batch status", label(row.status)],
     ]);
   }
@@ -606,14 +651,49 @@ function chooseSlot(row, payload, rows) {
   }
 }
 
-function renderSlots(payload) {
-  const rows = [...list(payload.slots?.length ? payload.slots : payload.runs)].sort((a, b) => String(slotTime(b)).localeCompare(String(slotTime(a))));
-  const oldest = rows.at(-1), latest = rows[0];
-  $("slot-span").textContent = oldest ? combined([stamp(slotTime(oldest)), stamp(slotTime(latest))]) : "";
-  metrics("slot-metrics", [
-    ["Recorded slots", count(rows.length)], ["Reviewed across slots", count(rows.reduce((total, row) => total + (row.reviewed || row.analyzed || 0), 0))],
-    ["New simulated positions", count(rows.reduce((total, row) => total + (row.opened || 0), 0))],
+function drawCadence(cadence) {
+  const gaps = $("slot-gap-details");
+  const dates = list(cadence?.missing_slot_ids).map(readDate).filter(Boolean).map(Number).sort((a, b) => a - b);
+  const ranges = [];
+  for (const date of new Set(dates)) {
+    const tail = ranges.at(-1);
+    if (tail && date - tail[1] === 3600000) tail[1] = date;
+    else ranges.push([date, date]);
+  }
+  gaps.hidden = !ranges.length;
+  $("slot-gap-title").textContent = count(cadence?.missing_slots ?? dates.length) + " unpublished UTC slots";
+  $("slot-gaps").replaceChildren(...ranges.map(([first, last]) => {
+    const start = stamp(new Date(first).toISOString());
+    const end = stamp(new Date(last).toISOString());
+    return element("li", "", first === last ? start : start + " to " + end);
+  }));
+  if (!numeric(cadence?.expected_slots)) {
+    $("slot-cadence").replaceChildren();
+    return;
+  }
+  metrics("slot-cadence", [
+    ["Scheduled slots", count(cadence.expected_slots)], ["Published slots", count(cadence.published_slots)],
+    ["Unpublished slots", count(cadence.missing_slots)], ["Publishing coverage", percentage(cadence.coverage_rate)],
   ]);
+}
+
+function renderSlots(payload) {
+  const rows = [...list(payload.slots?.length ? payload.slots : payload.runs)].sort((a, b) => readDate(slotTime(b)) - readDate(slotTime(a)));
+  const oldest = rows.at(-1), latest = rows[0];
+  const cadence = payload.cadence;
+  const from = cadence?.from_slot || (oldest && slotTime(oldest));
+  const until = cadence?.through_slot || (latest && slotTime(latest));
+  $("slot-span").textContent = from && until ? combined([
+    numeric(cadence?.window_hours) ? count(cadence.window_hours) + " hour reporting window" : "Recorded span",
+    stamp(from) + " to " + stamp(until),
+  ]) : "";
+  drawCadence(cadence);
+  metrics("slot-metrics", [
+    ["Batches listed", count(rows.length)], ["Review attempts across listed batches", count(rows.reduce((total, row) => total + (row.reviewed ?? row.analyzed ?? 0), 0))],
+    ["Positions opened in listed batches", count(rows.reduce((total, row) => total + (row.opened ?? 0), 0))],
+    ["Settlements in listed batches", count(rows.reduce((total, row) => total + (row.settled ?? 0), 0))],
+  ]);
+  $("slot-metrics-note").textContent = rows.length ? "A contract reviewed in several slots contributes one attempt to each slot." : "";
   const controls = element("div", "slot-picker");
   for (const row of rows.slice(0, 12)) {
     const control = button("", () => chooseSlot(row, payload, rows), "button slot-button");
@@ -624,9 +704,10 @@ function renderSlots(payload) {
     controls.append(control);
   }
   $("slot-picker").replaceChildren(controls);
-  table("slots-table", ["Slot (UTC)", "Status", "Reviewed", "Eligible", "Opened", "Settled", "Approval rate"], rows.map((row) => [
+  table("slots-table", ["Slot (UTC)", "Batch status", "Reviewed", "Eligible", "Opened", "Settled", "Approval rate", "Headlines collected", "Linked headlines", "Run log"], rows.map((row) => [
     button(stamp(slotTime(row)), () => chooseSlot(row, payload, rows), "row-button"), stateCell(row.status),
     count(row.reviewed ?? row.analyzed), count(row.eligible), count(row.opened), count(row.settled), percentage(row.coverage_rate),
+    count(row.current_articles), count(row.matched_articles), slotRun(row),
   ]), "No hourly slate is available.", 12);
   chooseSlot(rows.find((row) => row.slot_id === state.slot) || latest, payload, rows);
 }

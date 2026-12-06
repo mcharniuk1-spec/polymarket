@@ -147,3 +147,55 @@ class ZetaPortfolioTests(unittest.TestCase):
         two = evaluate_portfolio(reversed(rows), as_of=NOW)
         self.assertEqual(one, two)
         self.assertIn('conflicting_candidate_snapshot', one['decisions'][0]['reason_codes'])
+
+    def test_empty_and_open_portfolios_keep_realized_return_undefined(self):
+        empty = evaluate_portfolio([], as_of=NOW)
+        opened = evaluate_portfolio([candidate()], as_of=NOW)
+        for result, total_positions, available in ((empty, 0, 90), (opened, 1, 89.5)):
+            with self.subTest(total_positions=total_positions):
+                performance = result['performance']
+                self.assertEqual(performance['total_positions'], total_positions)
+                self.assertEqual(performance['total_staked'], total_positions * .50)
+                self.assertEqual(performance['settled_stake'], 0)
+                self.assertEqual(performance['settled_payout'], 0)
+                self.assertIsNone(performance['settled_roi'])
+                portfolio = result['portfolio']
+                self.assertEqual(portfolio['reserved_cash'], 10)
+                self.assertEqual(portfolio['available_cash'], available)
+                self.assertEqual(portfolio['cash'], portfolio['reserved_cash'] + portfolio['available_cash'])
+                self.assertEqual(len(result['ledger']), total_positions)
+
+    def test_settled_return_reconciles_wins_losses_voids_and_open_stakes(self):
+        first = evaluate_portfolio([candidate(key) for key in ('wins', 'loses', 'voids', 'open')], as_of=NOW)
+        source = 'https://kalshi.com/markets/demo'
+        resolutions = [{'source': 'kalshi', 'key': key, 'outcome': outcome, 'resolved_at': ago(-9), 'evidence_url': source}
+                       for key, outcome in (('wins', 'Yes'), ('loses', 'No'), ('voids', 'Void'))]
+        finished = evaluate_portfolio([], first['ledger'], as_of=NOW + timedelta(hours=10), resolutions=resolutions)
+        performance, portfolio = finished['performance'], finished['portfolio']
+        self.assertEqual((performance['settled'], performance['wins'], performance['losses'], performance['voids']), (3, 1, 1, 1))
+        self.assertEqual(performance['win_rate'], .5)
+        self.assertEqual((performance['total_positions'], performance['total_staked'], performance['settled_stake']), (4, 2, 1.5))
+        self.assertEqual((performance['settled_payout'], performance['realized_pnl'], performance['settled_roi']), (1.690476, .190476, .126984))
+        self.assertEqual((portfolio['cash'], portfolio['open_exposure'], portfolio['marked_equity']), (99.690476, .5, 100.190476))
+        win = next(row for row in finished['ledger'] if row['status'] == 'won')
+        restored = [{**row, 'realized_pnl': 9} if row is win else row for row in finished['ledger']]
+        replay = evaluate_portfolio([], restored, as_of=NOW + timedelta(hours=11), resolutions=resolutions)
+        self.assertEqual(replay['performance'], performance)
+        self.assertEqual(next(row['realized_pnl'] for row in replay['ledger'] if row['status'] == 'won'), .690476)
+        with self.assertRaisesRegex(ValueError, 'payout conflicts'):
+            evaluate_portfolio([], [{**win, 'payout': 9}], as_of=NOW + timedelta(hours=11))
+
+    def test_confidence_gate_only_has_a_reason_when_a_validated_review_exists(self):
+        missing = candidate('missing')
+        missing['review'].update(status='venue_baseline', confidence=None)
+        weak = candidate('weak')
+        weak['review']['confidence'] = .3
+        holdout = candidate('holdout')
+        holdout['review']['confidence'] = 'holdout_qualified'
+        report = evaluate_portfolio([missing, weak, holdout], as_of=NOW)
+        decisions = {row['key']: row for row in report['decisions']}
+        self.assertIn('validated_review_missing', decisions['missing']['reason_codes'])
+        self.assertNotIn('review_confidence_insufficient', decisions['missing']['reason_codes'])
+        self.assertEqual(decisions['weak']['reason_codes'], ['review_confidence_insufficient'])
+        self.assertEqual(decisions['holdout']['status'], 'approved')
+        self.assertEqual(decisions['holdout']['confidence_label'], 'holdout_qualified')

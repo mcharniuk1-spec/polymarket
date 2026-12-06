@@ -48,15 +48,16 @@
             <details class="reveal"><summary>Screening and exposure limits</summary><div id="policy-limits"></div></details>
           </section>
           <section class="panel" aria-labelledby="performance-title">
-            <div class="section-head"><h2 id="performance-title">Paper performance</h2></div>
+            <div class="section-head"><div><h2 id="performance-title">Paper performance</h2><p class="caption">Cumulative since the paper ledger opened</p></div></div>
             <div id="performance-metrics" class="inline-metrics"></div>
+            <p id="performance-note" class="caption"></p>
             <div id="portfolio-chart"></div>
           </section>
         </div>
         <section class="panel" aria-labelledby="positions-title">
           <div class="section-head"><div><h2 id="positions-title">Simulated positions</h2><p class="caption" id="position-summary"></p></div></div>
           <div id="positions-table"></div>
-          <details class="reveal"><summary>Recent settlements</summary><div id="settlements-table"></div></details>
+          <details class="reveal"><summary>Recent settlements</summary><p id="settlements-scope" class="caption"></p><div id="settlements-table"></div></details>
         </section>
         <section class="panel" aria-labelledby="decision-title">
           <div class="section-head"><div><h2 id="decision-title">Latest decisions</h2><p class="caption">Screened contracts and recorded evidence</p></div><div class="controls" id="decision-controls"></div></div>
@@ -84,14 +85,17 @@
 
       <section id="slots" class="page" aria-label="Time slots" hidden>
         <section class="panel" aria-labelledby="slots-title">
-          <div class="section-head"><div><h2 id="slots-title">Hourly slate</h2><p class="caption" id="slot-span"></p></div></div>
+          <div class="section-head"><div><h2 id="slots-title">Hourly batches</h2><p class="caption" id="slot-span"></p></div></div>
+          <div id="slot-cadence"></div>
+          <details class="reveal" id="slot-gap-details" hidden><summary id="slot-gap-title">Unpublished slots</summary><ul id="slot-gaps" class="slot-gaps"></ul></details>
           <div id="slot-metrics" class="inline-metrics"></div>
+          <p id="slot-metrics-note" class="caption"></p>
           <div id="slot-picker"></div>
           <div id="slots-table"></div>
         </section>
         <div class="layout">
           <section class="panel" aria-labelledby="slot-detail-title">
-            <div class="section-head"><div><h2 id="slot-detail-title">Slot details</h2><p class="caption" id="selected-slot-time"></p></div></div>
+            <div class="section-head"><div><h2 id="slot-detail-title">Slot details</h2><p class="caption" id="selected-slot-time"></p></div><div id="selected-slot-run"></div></div>
             <div id="slot-detail"></div>
           </section>
           <section class="panel" aria-labelledby="source-title">

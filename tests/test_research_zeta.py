@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from sports_edge.research_zeta import _validate_prior, _write, run
+from sports_edge.research_zeta import _refresh_portfolio_report, _validate_prior, _write, run
 
 
 NOW = datetime(2026, 12, 5, 14, tzinfo=timezone.utc)
@@ -16,6 +16,30 @@ def observation(domain, source, kind, key, time, **data):
 
 
 class ZetaIntegrationTests(TestCase):
+    def test_reconciles_legacy_snapshot_without_inventing_missed_slots_or_trades(self):
+        slots = [
+            {"slot_id": "2026-12-05T14:00:00+00:00", "as_of": "2026-12-05T14:22:00+00:00",
+             "reviewed": 10, "opened": 0, "settled": 0},
+            {"slot_id": "2026-12-05T11:00:00+00:00", "as_of": "2026-12-05T11:22:00+00:00",
+             "reviewed": 10, "opened": 0, "settled": 0},
+        ]
+        prior = {"ledger": [], "slots": slots}
+        report = {"schema": 1, "paper_only": True, **slots[0], "slots": slots,
+                  "policy": {"starting_bankroll": 100}, "decisions": [{"key": "kept"}]}
+        old_prior = json.dumps(prior, sort_keys=True)
+        _refresh_portfolio_report(report, prior)
+        self.assertEqual(json.dumps(prior, sort_keys=True), old_prior)
+        self.assertEqual(report["decisions"], [{"key": "kept"}])
+        self.assertEqual(report["cadence"]["expected_slots"], 4)
+        self.assertEqual(report["cadence"]["published_slots"], 2)
+        self.assertEqual(report["cadence"]["missing_slot_ids"],
+                         ["2026-12-05T12:00:00+00:00", "2026-12-05T13:00:00+00:00"])
+        self.assertEqual([x["cash"] for x in report["portfolio"]["history"]], [100, 100])
+        self.assertIsNone(report["performance"]["win_rate"])
+        self.assertEqual(report["portfolio"]["cash"], 100)
+        with self.assertRaisesRegex(ValueError, "different slots"):
+            _refresh_portfolio_report(report, {**prior, "slots": slots[1:]})
+
     def test_slot_uses_quote_and_news_clocks_without_inventing_calibration(self):
         quote_time = "2026-12-05T13:55:00+00:00"
         market = observation("prediction", "polymarket", "market", "p1", quote_time,
