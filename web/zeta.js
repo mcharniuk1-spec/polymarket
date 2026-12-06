@@ -482,7 +482,8 @@ function renderReplay(report) {
     ["Model status", model.status ? label(model.status) : "—"],
     ["Matched events", count(model.comparison?.n)], ["Minimum matched events", count(model.minimum_paired)],
     ["Model Brier score", number(model.experimental?.brier_score)], ["Venue Brier score", number(model.venue?.brier_score)],
-    ["Events used in training", count(model.trained)],
+    ["Relative Brier improvement", percentage(model.comparison?.brier_skill)],
+    ["Required Brier improvement", percentage(model.comparison?.minimum_brier_skill)], ["Events used in training", count(model.trained)],
   ]);
   const horizonLabels = { through_24h: "Through 24 hours", "24_to_48h": "24–48 hours", "2_to_7d": "2–7 days", over_7d: "Over 7 days" };
   table("replay-horizons", ["Horizon at entry", "Opened", "Still open", "Settled", "Wins", "Settled P&L", "Settled ROI"],

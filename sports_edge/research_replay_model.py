@@ -16,6 +16,7 @@ PENDING_RETENTION = timedelta(days=60)
 MAX_QUOTE_AGE = timedelta(hours=2)
 MIN_PAIRED = 30
 MIN_CLASS = 5
+MIN_BRIER_SKILL = 0.01
 LOSS_EPSILON = 1e-6
 WEIGHT_LIMIT = 2.0
 SIGNAL_SCALES = {"odds_short": 0.1, "odds_long": 0.25, "quant_short": 0.05, "quant_long": 0.1}
@@ -224,13 +225,14 @@ def _metrics(state):
     score = {name: _average(value) for name, value in state["score"].items()}
     experimental, venue = score["experimental"], score["venue"]
     enough = venue["n"] >= MIN_PAIRED and min(state["yes"], state["no"]) >= MIN_CLASS
-    better = enough and experimental["brier_score"] < venue["brier_score"] and experimental["log_loss"] < venue["log_loss"]
+    brier_skill = 1 - experimental["brier_score"] / venue["brier_score"] if venue["brier_score"] else None
+    better = (enough and brier_skill is not None and brier_skill >= MIN_BRIER_SKILL
+              and experimental["log_loss"] < venue["log_loss"])
     status = "challenger_qualified" if better else "venue_retained" if enough else "insufficient_sample"
     return {**score, "status": status, "scored": score["all_experimental"]["n"], "trained": state["trained"],
             "pending": len(state["pending"]), "paired_yes": state["yes"], "paired_no": state["no"],
             "minimum_paired": MIN_PAIRED, "minimum_per_outcome": MIN_CLASS,
-            "comparison": {"n": venue["n"], "brier_skill": (1 - experimental["brier_score"] / venue["brier_score"]
-                           if venue["brier_score"] else None)}, "expired_pending": state["expired_pending"],
+            "comparison": {"n": venue["n"], "brier_skill": brier_skill, "minimum_brier_skill": MIN_BRIER_SKILL}, "expired_pending": state["expired_pending"],
             "dropped_pending": state["dropped_pending"], "discarded_event_ids": state["discarded_event_ids"],
             "last_training_available_at": state["last_training_available_at"],
             "invalid_timing_pending": state["invalid_timing_pending"], "paper_only": True,
