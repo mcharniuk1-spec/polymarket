@@ -113,7 +113,7 @@ def _published(snapshot, clock, commit):
             "run_url": slot.get("run_url"), "candidates": candidates, "reported_news": slot.get("current_articles")}
 
 
-def _retained(conn, include_market):
+def _retained(conn, include_market, *, outcomes_only=False):
     from psycopg.rows import dict_row
 
     with conn.cursor(row_factory=dict_row) as cursor:
@@ -131,6 +131,8 @@ def _retained(conn, include_market):
             select source,key,first_seen_at,last_seen_at,data from prediction_research.observations
             where source in ('kalshi-resolved','kalshi-archived-history','polymarket-archived-history') and kind='resolution'
         """).fetchall()
+        if outcomes_only:
+            return [], [], resolutions, [], []
         quantitative = cursor.execute("""
             select source,key,observed_at,first_seen_at,last_seen_at,data
             from quant_research.observations where source='fred' and kind='series'
@@ -164,8 +166,10 @@ def _outcomes(records):
     return outcomes
 
 
-def read_history(conn, after=None, ref=REFERENCE):
-    forecasts, market_rows, outcomes, news, quantitative = _retained(conn, include_market=after is None)
+def read_history(conn, after=None, ref=REFERENCE, *, marks_only=False):
+    forecasts, market_rows, outcomes, news, quantitative = _retained(conn, include_market=after is None and not marks_only, outcomes_only=marks_only)
+    if marks_only:
+        return [], _outcomes(outcomes), [], []
     batches = _archived_forecasts(forecasts, _index_markets(market_rows), after)
     batches.extend(_published(snapshot, clock, commit) for clock, commit, snapshot in snapshot_rounds(ref, after=after))
     batches.sort(key=lambda slot: (slot["as_of"], slot["kind"]))
@@ -240,45 +244,61 @@ def contextualize(candidates, news, now, quote_history, quantitative=()):
             "quant_features": sum(bool(r.get("quant_series")) for r in candidates)}
 
 
-def _read_market(position, seen):
+def _market_observation(position, data, seen, query):
     source, key = position["source"], str(position["key"])
-    try:
-        if source == "kalshi" and re.fullmatch(r"[A-Z0-9._-]{1,140}", key):
-            query = f"{feeds.KALSHI}/markets/{key}"
-            data = (feeds._json(query).get("market") or {})
-            if data.get("ticker") != key:
-                return None
-            end = _timestamp(data.get("settlement_ts"))
-            outcome = str(data.get("result") or "").lower()
-            status = data.get("status")
-            clock = _timestamp(data.get("updated_time")) or seen
-            yes_bid, yes_ask, no_bid, no_ask = (_probability(data.get(f"{field}_dollars")) for field in ("yes_bid", "yes_ask", "no_bid", "no_ask"))
-            reference = (yes_bid + yes_ask) / 2 if yes_bid is not None and yes_ask is not None and 0 < yes_bid <= yes_ask < 1 else None
-        elif source == "polymarket" and key.isdecimal():
-            query = f"{feeds.GAMMA}/markets/{key}"
-            data = feeds._json(query)
-            if str(data.get("id")) != key:
-                return None
-            status = "finalized" if data.get("closed") and str(data.get("umaResolutionStatus")).lower() == "resolved" else "closed" if data.get("closed") else "active"
-            prices = {str(name).casefold(): value for name, _, value in feeds._gamma_outcomes(data)}
-            outcome = next((name for name, other in (("yes", "no"), ("no", "yes")) if prices.get(name) == 1 and prices.get(other) == 0), "")
-            end = _timestamp(data.get("resolvedAt") or data.get("closedTime"))
-            clock = _timestamp(data.get("updatedAt")) or seen
-            yes_bid, yes_ask = _probability(data.get("bestBid")), _probability(data.get("bestAsk"))
-            no_bid = 1 - yes_ask if yes_ask is not None and data.get("enableOrderBook") and prices.keys() == {"yes", "no"} else None
-            no_ask = 1 - yes_bid if yes_bid is not None and data.get("enableOrderBook") and prices.keys() == {"yes", "no"} else None
-            reference = prices.get("yes")
-        else:
-            return None
-    except (feeds.SourceError, AttributeError, KeyError, ValueError):
-        return None
+    if source == "kalshi":
+        end = _timestamp(data.get("settlement_ts"))
+        outcome = str(data.get("result") or "").lower()
+        status = data.get("status")
+        yes_bid, yes_ask, no_bid, no_ask = (
+            _probability(data.get(f"{field}_dollars")) for field in ("yes_bid", "yes_ask", "no_bid", "no_ask")
+        )
+        reference = (yes_bid + yes_ask) / 2 if yes_bid is not None and yes_ask is not None and 0 < yes_bid <= yes_ask < 1 else None
+    else:
+        status = "closed" if data.get("closed") else "active" if data.get("acceptingOrders") is True else "inactive"
+        if status == "closed" and str(data.get("umaResolutionStatus")).lower() == "resolved":
+            status = "finalized"
+        prices = {str(name).casefold(): value for name, _, value in feeds._gamma_outcomes(data)}
+        outcome = next((name for name, other in (("yes", "no"), ("no", "yes")) if prices.get(name) == 1 and prices.get(other) == 0), "")
+        end = _timestamp(data.get("resolvedAt") or data.get("closedTime"))
+        yes_bid, yes_ask = _probability(data.get("bestBid")), _probability(data.get("bestAsk"))
+        no_bid = 1 - yes_ask if yes_ask is not None and data.get("enableOrderBook") and prices.keys() == {"yes", "no"} else None
+        no_ask = 1 - yes_bid if yes_bid is not None and data.get("enableOrderBook") and prices.keys() == {"yes", "no"} else None
+        reference = prices.get("yes")
     resolution = None
     if end and end <= seen and outcome in {"yes", "no", "void"} and status in {"finalized", "settled"}:
         resolution = {"source": source, "key": key, "outcome": outcome, "resolved_at": end.isoformat(),
-                      "available_at": seen.isoformat(), "evidence_url": position.get("url") or query}
-    active = str(status).lower() in {"active", "open", "trading"}
+                      "available_at": seen.isoformat(), "evidence_url": position.get("url") or f"{query}/{key}"}
     mark = None
-    if active and clock <= seen:
-        mark = {"source": source, "key": key, "quote_at": clock.isoformat(), "quote": reference,
+    if str(status).lower() in {"active", "open", "trading"}:
+        # The HTTP snapshot is observed on this run. Venue metadata modified time is not a quote clock.
+        mark = {"source": source, "key": key, "quote_at": seen.isoformat(), "quote": reference,
                 "yes_bid": yes_bid, "yes_ask": yes_ask, "no_bid": no_bid, "no_ask": no_ask}
     return resolution, mark
+
+
+def read_market_batch(source, positions, seen):
+    """Match every returned quote to the requested venue ID, with no cross-market fallback."""
+    if source == "kalshi":
+        base, id_field = feeds.KALSHI, "ticker"
+        requested = {row["key"]: row for row in positions if re.fullmatch(r"[A-Z0-9._-]{1,140}", row["key"])}
+        query = {"tickers": ",".join(requested)}
+    else:
+        base, id_field = feeds.GAMMA, "id"
+        requested = {row["key"]: row for row in positions if row["key"].isdecimal()}
+        query = {"id": list(requested), "limit": len(requested)}
+    if not requested:
+        return []
+    endpoint = f"{base}/markets"
+    try:
+        response = feeds._json(endpoint, query)
+        rows = response.get("markets", []) if source == "kalshi" else response
+    except (feeds.SourceError, AttributeError):
+        return []
+    output = []
+    for data in rows if isinstance(rows, list) else ():
+        key = str(data.get(id_field)) if isinstance(data, dict) else ""
+        if key in requested:
+            old = requested.pop(key)
+            output.append((old, *_market_observation(old, data, seen, endpoint)))
+    return output

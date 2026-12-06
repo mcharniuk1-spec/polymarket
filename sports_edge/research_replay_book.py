@@ -170,11 +170,11 @@ def _mark(position, candidate, now):
         basis = "direct_side_bid"
         if price is None or price == 0:
             price = _probability(row.get(f"{side}_midpoint", row.get(f"{side}_mid")))
-            basis = "indicative_same_side_midpoint"
+            basis = "indicative_same_side_reference"
         if price is not None:
             value = int(Decimal(position["stake_cents"]) * price / _decimal(position["entry_price"]))
-            cost = position["stake_cents"]
-            return {"mark_cents": value, "mark_status": "better" if value > cost else "worse" if value < cost else "flat",
+            entry = _decimal(position["entry_price"])
+            return {"mark_cents": value, "mark_status": "better" if price > entry else "worse" if price < entry else "flat",
                     "mark_basis": basis, "mark_at": clock[0].isoformat(), "mark_available_at": clock[1].isoformat(), "mark_price": float(price)}
     return {"mark_cents": position["stake_cents"], "mark_status": "unmarked", "mark_basis": "cost_no_current_mark",
             "mark_at": None, "mark_available_at": None, "mark_price": None}
@@ -316,7 +316,7 @@ def allocate_replay_slot(previous, candidates, resolutions, *, as_of, target=.5)
                                  "cost_equity_cents": cash + open_cost, "unrealized_pnl_cents": open_mark - open_cost,
                                  "open_past_close": sum(_time(row["close_at"]) <= now for row in open_book),
                                  "mark_status_counts": {key: marked_status[key] for key in ("better", "worse", "flat", "unmarked")},
-                                 "direct_bid_marks": mark_basis["direct_side_bid"], "indicative_midpoint_marks": mark_basis["indicative_same_side_midpoint"],
+                                 "direct_bid_marks": mark_basis["direct_side_bid"], "indicative_midpoint_marks": mark_basis["indicative_same_side_reference"],
                                  "direct_bid_coverage": mark_basis["direct_side_bid"] / len(open_book) if open_book else None},
                    "performance": _performance(positions.values()), "by_horizon": by_horizon, "settlement_conflicts": conflicts,
                    "placements": placements, "settlements": settlements, "decisions": decisions,

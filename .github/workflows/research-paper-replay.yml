@@ -5,6 +5,11 @@ on:
     - cron: '31 * * * *'
     - cron: '53 * * * *'
   workflow_dispatch:
+    inputs:
+      marks_only:
+        description: Refresh open quotes and official outcomes without opening positions
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,6 +32,7 @@ jobs:
       - name: Gather paper receipts and run the virtual calculation
         id: run
         env:
+          MARKS_ONLY: ${{ inputs.marks_only || 'false' }}
           RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
         run: |
           set -euo pipefail
@@ -36,7 +42,7 @@ jobs:
             git fetch --no-tags origin refs/heads/paper-replay-state
             git show FETCH_HEAD:paper-replay-state.json > "$prior"
             test -s "$prior"
-            if jq -e --arg slot "$slot" '.last_collection_at | startswith($slot)' "$prior" >/dev/null; then
+            if [[ "$MARKS_ONLY" != true ]] && jq -e --arg slot "$slot" '.last_collection_at | startswith($slot)' "$prior" >/dev/null; then
               echo 'This UTC hour has a paper replay.'
               exit 0
             fi
@@ -45,9 +51,13 @@ jobs:
             test "$code" -eq 2
             touch "$prior"
           fi
-          git fetch --no-tags origin refs/heads/zeta-state:refs/remotes/origin/zeta-state
+          mode=--marks-only
+          if [[ "$MARKS_ONLY" != true ]]; then
+            mode=--collect
+            git fetch --no-tags origin refs/heads/zeta-state:refs/remotes/origin/zeta-state
+          fi
           python -m pip install 'psycopg[binary]==3.2.9'
-          python -m sports_edge.research_replay --prior "$prior" --output "$RUNNER_TEMP/replay" --collect \
+          python -m sports_edge.research_replay --prior "$prior" --output "$RUNNER_TEMP/replay" "$mode" \
             --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo "updated=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4

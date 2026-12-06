@@ -407,7 +407,7 @@ function replayOpenPositions(positions, summary) {
   const root = $("replay-open-groups");
   root.replaceChildren();
   const headings = {
-    better: "Marked above cost", worse: "Marked below cost", flat: "Marked at cost", unmarked: "Unmarked",
+    better: "Quote above entry", worse: "Quote below entry", flat: "Quote at entry", unmarked: "Unmarked",
   };
   const groups = { better: [], worse: [], flat: [], unmarked: [] };
   for (const row of positions) groups[replayOpenGroup(row)].push(row);
@@ -433,8 +433,8 @@ function replayOpenPositions(positions, summary) {
     });
     disclosure.append(element("summary", "", title + " (" + count(rows.length) + ")"), details);
     root.append(disclosure);
-    table(details.id, ["Market", "Venue", "Side", "Stake", "Entry price", "Entered (UTC)", "Entry quote (UTC)", "Latest same-side quote", "Mark basis", "Mark quote (UTC)", "Change", "Marked value"], rows.map((row) => [
-      link(row.title || row.key, row.url), row.source, row.side, money(row.stake), percentage(row.entry_price),
+    table(details.id, ["Market", "Venue", "Side", "Stake", "Model probability", "Entry price", "Entered (UTC)", "Entry quote (UTC)", "Latest same-side quote", "Mark basis", "Mark quote (UTC)", "Change", "Marked value"], rows.map((row) => [
+      link(row.title || row.key, row.url), row.source, row.side, money(row.stake), percentage(row.side_probability ?? (numeric(row.probability) ? (row.side === "no" ? 1 - row.probability : row.probability) : null)), percentage(row.entry_price),
       stamp(row.opened_at), stamp(row.quote_at), percentage(row.mark_price), replayMarkBasis(row.mark_basis), stamp(row.mark_at),
       numeric(row.mark_price) ? number(row.mark_change_pp ?? (numeric(row.entry_price) ? 100 * (row.mark_price - row.entry_price) : null), " pp") : "—",
       money(row.market_value),
@@ -466,8 +466,8 @@ function renderReplay(report) {
     ["Rounds", count(summary.round_count ?? rounds.length)], ["Funded rounds", count(summary.funded_rounds)],
     ["Review attempts", count(summary.reviewed)], ["Distinct contracts", count(summary.unique_reviewed)], ["Forecasts", count(summary.forecasted)],
     ["Target rate", percentage(summary.target)], ["Historical quota per round", quotas.length === 1 ? count(quotas[0]) : ""],
-    ["Total entry quota", count(summary.total_quota)], ["Positions placed", count(placed)],
-    ["Entries with zero or negative edge", count(summary.nonpositive_edge_placements)],
+    ["Position goal", count(summary.position_goal)], ["Total entry quota", count(summary.total_quota)], ["Positions placed", count(placed)],
+    ["Entries with zero or negative edge", count(summary.nonpositive_edge ?? summary.nonpositive_edge_placements)],
     ["Settled", count(summary.settled)], ["Wins", count(summary.won)], ["Losses", count(summary.lost)], ["Voids", count(summary.void)],
     ["Settlement payouts", money(summary.payout ?? summary.settled_payout)],
   ].filter(([, value]) => value && value !== "—"));
@@ -477,6 +477,19 @@ function renderReplay(report) {
     listed, summary.unmarked > 0 ? "Unmarked positions are carried at cost in marked equity." : "",
     ...list(report.limitations).filter((value) => typeof value === "string"),
   ]);
+  const model = report.model || {};
+  metrics("replay-model", [
+    ["Model status", model.status ? label(model.status) : "—"],
+    ["Matched events", count(model.comparison?.n)], ["Minimum matched events", count(model.minimum_paired)],
+    ["Model Brier score", number(model.experimental?.brier_score)], ["Venue Brier score", number(model.venue?.brier_score)],
+    ["Events used in training", count(model.trained)],
+  ]);
+  const horizonLabels = { through_24h: "Through 24 hours", "24_to_48h": "24–48 hours", "2_to_7d": "2–7 days", over_7d: "Over 7 days" };
+  table("replay-horizons", ["Horizon at entry", "Opened", "Still open", "Settled", "Wins", "Settled P&L", "Settled ROI"],
+    Object.entries(report.horizons || {}).map(([key, row]) => [
+      horizonLabels[key] || label(key), count(row.total_positions), count(row.open), count(row.settled), count(row.wins),
+      money(numeric(row.realized_pnl_cents) ? row.realized_pnl_cents / 100 : null), percentage(row.settled_roi),
+    ]), "No horizon statistics have been published.");
   const form = replayModel(report.model);
   table("replay-rounds", ["Round (UTC)", "Data basis", "Reviewed", "Forecasted", "Quota", "Placed", "Settled", "Available headlines", "Training sample", "Model", "Sources", "Cash", "Open cost", "Marked equity"], rounds.map((row) => [
     stamp(row.as_of), label(row.kind), count(row.reviewed), count(row.forecasted), count(row.target_count), count(row.placed), count(row.settled),

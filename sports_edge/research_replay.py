@@ -13,11 +13,13 @@ from pathlib import Path
 from . import research_store
 from .research_insights import _timestamp
 from .research_replay_book import allocate_replay_slot
-from .research_replay_inputs import REFERENCE, _read_market, contextualize, read_history
+from .research_replay_inputs import REFERENCE, contextualize, read_history, read_market_batch
 from .research_replay_model import replay_forecasts
 from .research_zeta import _collect, _write
 
-MAX_DIRECT_REFRESH = 80
+MAX_OPEN_REFRESH = 700
+MAX_OVERDUE_REFRESH = 120
+MARK_BATCH_SIZE = 30
 MAX_PUBLISHED_POSITIONS = 1000
 
 
@@ -33,25 +35,25 @@ def _cached_refresh(state, candidates, known, now):
     monitored = {_identity(row): row for row in [*pending.values(), *positions]}
     overdue = [row for ident, row in monitored.items()
                if ident not in past and (close := _timestamp(row.get("close_at"))) and close <= now]
-    outside = [row for row in positions if _identity(row) not in current and row not in overdue and _identity(row) not in past]
-    # Rotate unfinished names across later hours, so slow resolutions and omitted listings do not starve each other.
-    overdue.sort(key=_identity)
-    outside.sort(key=_identity)
+    overdue_ids = {_identity(row) for row in overdue}
+    open_ids = {_identity(row) for row in positions}
+    outside = [row for row in positions if _identity(row) not in current | overdue_ids | past]
     offset = int(now.timestamp()) // 3600
     selected = []
-    for group, budget in ((overdue, MAX_DIRECT_REFRESH // 2), (outside, MAX_DIRECT_REFRESH // 2)):
+    # Quote open positions first. Rotate overdue unallocated forecasts separately.
+    for group, budget in ((outside, MAX_OPEN_REFRESH), (overdue, MAX_OVERDUE_REFRESH)):
+        group.sort(key=lambda row: (_identity(row) not in open_ids, _identity(row)))
         if group:
-            start = offset * budget % len(group)
+            start = offset * budget % len(group) if len(group) > budget else 0
             selected.extend((group + group)[start:start + min(budget, len(group))])
-    if not selected:
-        return [], [], 0
-    with ThreadPoolExecutor(max_workers=12) as pool:
-        returned = list(pool.map(lambda row: _read_market(row, now), selected))
+    batches = []
+    for venue in ("kalshi", "polymarket"):
+        group = [row for row in selected if row["source"] == venue]
+        batches.extend((venue, group[i:i + MARK_BATCH_SIZE], now) for i in range(0, len(group), MARK_BATCH_SIZE))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        returned = list(pool.map(lambda args: read_market_batch(*args), batches)) if batches else []
     marks, settlements = [], []
-    for old, observation in zip(selected, returned):
-        if not observation:
-            continue
-        resolution, mark = observation
+    for old, resolution, mark in (item for group in returned for item in group):
         if resolution:
             settlements.append(resolution)
         if mark and old.get("category") and old.get("title"):
@@ -71,7 +73,7 @@ def _dedupe_labels(rows):
 def _position(row):
     result = {key: row.get(key) for key in ("source", "key", "title", "url", "event_key", "category", "horizon",
               "side", "status", "entry_price", "opened_at", "quote_at", "mark_price", "mark_at", "mark_basis",
-              "mark_status", "probability", "nonpositive_edge", "official_outcome")}
+              "mark_status", "probability", "side_probability", "ask", "nonpositive_edge", "official_outcome")}
     result.update(stake=row["stake_cents"] / 100, edge=row.get("net_edge"),
                   mark_change_pp=round(100 * (row["mark_price"] - row["entry_price"]), 8) if row.get("mark_price") is not None else None,
                   market_value=row["mark_cents"] / 100 if row.get("mark_cents") is not None else None,
@@ -217,15 +219,19 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--ref", default=REFERENCE)
     parser.add_argument("--skip-direct", action="store_true")
-    parser.add_argument("--collect", action="store_true", help="Gather the current venue books and news feeds")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--marks-only", action="store_true", help="Refresh quotes and official results without a new allocation round")
+    mode.add_argument("--collect", action="store_true", help="Gather the current venue books and news feeds")
     parser.add_argument("--run-url")
     args = parser.parse_args()
     prior = args.prior.read_bytes() if args.prior.is_file() else b""
     previous = json.loads(prior) if prior else None
+    if args.marks_only and not previous:
+        parser.error("--marks-only requires an existing ledger")
     last = _timestamp((previous or {}).get("last_collection_at"))
     with research_store.connection(read_only=True) as conn:
         conn.execute("set transaction read only")
-        batches, outcomes, news, quantitative = read_history(conn, after=last, ref=args.ref)
+        batches, outcomes, news, quantitative = read_history(conn, after=last, ref=args.ref, marks_only=args.marks_only)
     now = datetime.now(timezone.utc)
     if args.collect:
         recent = [row for row in batches if _timestamp(row["as_of"]).replace(minute=0, second=0, microsecond=0) == now.replace(minute=0, second=0, microsecond=0)]
@@ -239,7 +245,9 @@ def main():
         news.extend(recent_news)
     state, publication = build_replay(batches, outcomes, news, quantitative, as_of=now, previous=previous, refresh=not args.skip_direct)
     if args.collect:
-        publication["sources"] = live["source_health"]
+        state["last_source_health"] = live["source_health"]
+    if state.get("last_source_health"):
+        publication["sources"] = state["last_source_health"]
     args.output.mkdir(parents=True, exist_ok=True)
     _write(args.output / "paper-replay.json", publication)
     _write(args.output / "paper-replay-state.json", state)
