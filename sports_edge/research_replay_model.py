@@ -21,6 +21,8 @@ LOSS_EPSILON = 1e-6
 WEIGHT_LIMIT = 2.0
 SIGNAL_SCALES = {"odds_short": 0.1, "odds_long": 0.25, "quant_short": 0.05, "quant_long": 0.1}
 SIGNALS = (*SIGNAL_SCALES, "news_count")
+ATTRIBUTION_GROUPS = {"venue_trend": ("odds_short", "odds_long"), "quantitative": ("quant_short", "quant_long"),
+                      "news": ("news_count",)}
 FEATURE_NAMES = ("intercept", *SIGNALS, *ACTIVE_CATEGORIES)
 
 
@@ -181,6 +183,9 @@ def _update(state, results, now):
     scores = state["score"]
     scores = {name: dict(score) for name, score in scores.items()}
     state["score"] = scores
+    attribution = {group: {part: dict(summary) for part, summary in parts.items()}
+                   for group, parts in state.get("attribution", {}).items()}
+    state["attribution"] = attribution
     pending = {(row["source"], row["key"]): row for row in state["pending"]}
     finished = dict(state["finished_events"])
     processed = 0
@@ -204,6 +209,10 @@ def _update(state, results, now):
         _record(scores["experimental"], saved["experimental_probability"], outcome)
         _record(scores["venue"], saved["quote"], outcome)
         _record(scores["selected_paired"], saved["probability"], outcome)
+        for group, probability in saved.get("ablated_probabilities", {}).items():
+            pair = attribution.setdefault(group, {key: _empty_score() for key in ("full", "without")})
+            _record(pair["full"], saved["experimental_probability"], outcome)
+            _record(pair["without"], probability, outcome)
         state["yes" if outcome else "no"] += 1
         rate = 0.20 / sqrt(1 + state["trained"] / 40)
         error = saved["experimental_probability"] - outcome
@@ -229,7 +238,13 @@ def _metrics(state):
     better = (enough and brier_skill is not None and brier_skill >= MIN_BRIER_SKILL
               and experimental["log_loss"] < venue["log_loss"])
     status = "challenger_qualified" if better else "venue_retained" if enough else "insufficient_sample"
-    return {**score, "status": status, "scored": score["all_experimental"]["n"], "trained": state["trained"],
+    attribution = {}
+    for group, parts in state.get("attribution", {}).items():
+        full, without = (_average(parts[key]) for key in ("full", "without"))
+        attribution[group] = {"n": full["n"], "full": full, "without": without,
+                              "brier_improvement": without["brier_score"] - full["brier_score"],
+                              "status": "paired_ablation" if full["n"] >= MIN_PAIRED else "insufficient_sample"}
+    return {**score, "status": status, "attribution": attribution, "scored": score["all_experimental"]["n"], "trained": state["trained"],
             "pending": len(state["pending"]), "paired_yes": state["yes"], "paired_no": state["no"],
             "minimum_paired": MIN_PAIRED, "minimum_per_outcome": MIN_CLASS,
             "comparison": {"n": venue["n"], "brier_skill": brier_skill, "minimum_brier_skill": MIN_BRIER_SKILL}, "expired_pending": state["expired_pending"],
@@ -270,7 +285,12 @@ def replay_forecasts(previous_model, candidates, resolutions, *, as_of):
         projected = _predict(state["weights"], vector, quote)
         probability, source = (projected, MODEL) if used_model and quote is not None else (
             (quote, "venue_quote") if quote is not None else (0.5, "neutral_0_5"))
-        row.update(probability=probability, experimental_probability=projected, probability_source=source,
+        ablated = {}
+        for group, names in ATTRIBUTION_GROUPS.items():
+            masked = [0 if name in names else x for name, x in zip(FEATURE_NAMES, vector)]
+            if masked != list(vector) and quote is not None:
+                ablated[group] = _predict(state["weights"], masked, quote)
+        row.update(probability=probability, experimental_probability=projected, ablated_probabilities=ablated, probability_source=source,
                    training_observations=state["trained"], feature_names=list(FEATURE_NAMES))
         forecasts.append(row)
         if not advance or not row["quote_at"]:
@@ -280,7 +300,7 @@ def replay_forecasts(previous_model, candidates, resolutions, *, as_of):
             continue
         groups.add(row["event_key"])
         additions.append({key: row[key] for key in ("source", "key", "event_key", "forecast_at", "close_at", "quote",
-                          "probability", "experimental_probability")} | {"vector": list(vector)})
+                          "probability", "experimental_probability", "ablated_probabilities")} | {"vector": list(vector)})
     if advance:
         # Do not let a rush of new contracts displace previously frozen forecasts.
         retained = pending + additions

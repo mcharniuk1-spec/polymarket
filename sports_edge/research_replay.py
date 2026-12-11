@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 from collections import Counter
@@ -12,8 +13,9 @@ from pathlib import Path
 
 from . import research_store
 from .research_insights import _timestamp
-from .research_replay_book import allocate_replay_slot
-from .research_replay_inputs import REFERENCE, contextualize, read_history, read_market_batch
+from .research_replay_book import ALLOWANCE, allocate_replay_slot
+from .research_replay_inputs import REFERENCE, _published, contextualize, read_history, read_market_batch, snapshot_rounds
+from .research_replay_recovery import DAYS, audit_receipts, recover, recovered_batches
 from .research_replay_model import replay_forecasts
 from .research_zeta import _collect, _write
 
@@ -73,7 +75,9 @@ def _dedupe_labels(rows):
 def _position(row):
     result = {key: row.get(key) for key in ("source", "key", "title", "url", "event_key", "category", "horizon",
               "side", "status", "entry_price", "opened_at", "quote_at", "mark_price", "mark_at", "mark_basis",
-              "mark_status", "probability", "side_probability", "ask", "nonpositive_edge", "official_outcome")}
+              "mark_status", "probability", "side_probability", "ask", "nonpositive_edge", "official_outcome", "features",
+              "quant_series", "probability_source", "news_links", "news_contribution_pp", "close_at", "evidence_count",
+              "quote_available_at", "settlement_available_at", "quote_source", "entry_basis", "score", "coverage_experiment_only")}
     result.update(stake=row["stake_cents"] / 100, edge=row.get("net_edge"),
                   mark_change_pp=round(100 * (row["mark_price"] - row["entry_price"]), 8) if row.get("mark_price") is not None else None,
                   market_value=row["mark_cents"] / 100 if row.get("mark_cents") is not None else None,
@@ -102,7 +106,81 @@ def _summary(state, final):
             "total_quota": sum(row["target_count"] for row in rounds), "allocation_fraction": performance["total_positions"] / reviewed if reviewed else None}
 
 
-def build_replay(batches, outcomes, news, quantitative, *, as_of, previous=None, refresh=True):
+def _retained_news(records, now):
+    by_url = {}
+    cutoff = now - timedelta(days=DAYS + 2)
+    for row in records:
+        data = row.get("data") or {}
+        clock = _timestamp(row.get("first_seen_at"))
+        url = data.get("url")
+        if not url or not clock or not cutoff <= clock <= now:
+            continue
+        old = by_url.get(url)
+        if old is not None and _timestamp(old["first_seen_at"]) <= clock:
+            continue
+        by_url[url] = {"domain": "news", "source": row["source"], "kind": "article", "key": row["key"],
+                       "observed_at": row["observed_at"], "first_seen_at": row["first_seen_at"],
+                       "data": {key: data[key] for key in ("url", "title", "publisher", "published_at", "time_precision",
+                                "time_basis", "availability_basis", "available_at") if key in data}}
+    return sorted(by_url.values(), key=lambda row: _timestamp(row["first_seen_at"]), reverse=True)[:9000]
+
+
+def _ranked(candidates, decisions, now):
+    by_id = {_identity(row): row for row in decisions}
+    ranked = []
+    for row in candidates:
+        close, quote_at = _timestamp(row.get("close_at")), _timestamp(row.get("quote_at"))
+        if not row.get("active") or not close or not quote_at or not now - timedelta(hours=2) <= quote_at <= now < close:
+            continue
+        if row.get("quote") is None or row.get("probability_source") is None:
+            continue
+        probability = row["probability"]
+        offers = []
+        for side, expected in (("yes", probability), ("no", 1 - probability)):
+            ask = row.get(f"{side}_ask")
+            entry = ask + float(ALLOWANCE) if ask is not None else None
+            if entry is not None and 0 < ask < entry < 1:
+                offers.append((expected - entry, side, expected, entry, ask))
+        if not offers:
+            continue
+        edge, side, chance, entry, ask = max(offers)
+        decision = by_id.get(_identity(row), {})
+        result = {key: row.get(key) for key in ("source", "key", "title", "url", "category", "quote_at", "close_at",
+                  "forecast_at", "probability", "probability_source", "event_key", "news_links", "quant_series",
+                  "features", "features_available_at", "news_contribution_pp", "evidence_count", "liquidity", "volume_24h",
+                  "yes_ask", "yes_bid", "no_ask", "no_bid")}
+        result.update(status="paper" if decision.get("status") == "placed" else "watch",
+                      reason=decision.get("reason") or "reviewed_without_new_allocation",
+                      side=side, side_probability=chance, entry_price=entry, ask=ask, net_edge=edge,
+                      venue_probability=row["quote"], active=True, quote_available_at=now.isoformat(), spread=ask - row[f"{side}_bid"] if row.get(f"{side}_bid") is not None else None)
+        ranked.append(result)
+    ranked.sort(key=lambda row: (row["net_edge"] <= 0, -row["net_edge"], -row["evidence_count"],
+                                 row["close_at"], row["source"], row["key"]))
+    return ranked[:120]
+
+
+def _shadow_report(rows, archived, outcomes, news, quantitative, now):
+    shadow, quotes, history = None, {}, []
+    clocks = [(clock, "recovered provider candles", candidates) for clock, candidates in recovered_batches(rows, now)]
+    clocks.extend((_timestamp(batch["as_of"]), "archived decision receipt", batch["candidates"]) for batch in archived)
+    unique = {}
+    for clock, kind, candidates in clocks:
+        if clock is not None and clock < now:
+            unique[clock] = (kind, candidates)
+    for clock, (kind, original) in sorted(unique.items()):
+        candidates = [dict(row) for row in original]
+        context = contextualize(candidates, news, clock, quotes, quantitative)
+        shadow, forecasts, metrics = replay_forecasts(shadow, candidates, outcomes, as_of=clock)
+        history.append({"as_of": clock.isoformat(), "kind": kind, "forecasted": len(forecasts),
+                        "scored_this_round": metrics["scored_this_slot"], "trained": metrics["trained"], **context})
+    if not shadow:
+        return {"status": "no_timed_quotes", "rounds": []}
+    _, _, metrics = replay_forecasts(shadow, [], outcomes, as_of=now)
+    return {"status": "retrospective", "rounds": history, "model": metrics,
+            "method": "Archived decisions and completed venue candles, scored in clock order with then-available outcomes. No historical virtual entries are created from recovered prices."}
+
+
+def build_replay(batches, outcomes, news, quantitative, *, as_of, previous=None, refresh=True, forecast_archive=None):
     state = previous or {"schema": 1, "virtual_only": True, "rounds": [], "book": None, "model": None,
                          "quote_history": {}, "confirmed_outcomes": []}
     state = {**state, "rounds": list(state["rounds"]), "quote_history": dict(state["quote_history"])}
@@ -129,7 +207,9 @@ def build_replay(batches, outcomes, news, quantitative, *, as_of, previous=None,
         if refresh and clock == now:
             official, marks, checks = _cached_refresh(state, candidates_now, known, now)
             known = _dedupe_labels([*known, *official])
+        previously_quoted = len(state["quote_history"])
         context = contextualize(candidates, news, clock, state["quote_history"], quantitative)
+        new_quotes = len(state["quote_history"]) - previously_quoted
         state["model"], forecasts, metrics = replay_forecasts(state["model"], candidates, known, as_of=clock)
         projected = {_identity(row): row for row in forecasts}
         for row in candidates:
@@ -140,6 +220,10 @@ def build_replay(batches, outcomes, news, quantitative, *, as_of, previous=None,
                 row["yes_midpoint"], row["no_midpoint"] = midpoint, 1 - midpoint
             row["probability"] = model["probability"] if model else 0.5
             row["forecast_at"] = clock.isoformat()
+            row["probability_source"] = model.get("probability_source") if model else None
+            without_news = model.get("ablated_probabilities", {}).get("news") if model else None
+            if without_news is not None and row["probability_source"] not in {"venue_quote", "neutral_0_5"}:
+                row["news_contribution_pp"] = 100 * (row["probability"] - without_news)
             row["score"] = min(0.90, 0.5 + 2 * abs(model["probability"] - (midpoint if midpoint is not None else 0.5))) if model else None
             row["evidence_count"] = row["news_count"] + int(bool(row.get("quant_series")))
         for row in marks:
@@ -154,16 +238,28 @@ def build_replay(batches, outcomes, news, quantitative, *, as_of, previous=None,
         candidate_ids = {_identity(candidate) for candidate in candidates}
         polled = [row for ident, row in marked.items() if not batch or ident not in candidate_ids]
         state["book"], last_result = allocate_replay_slot(state["book"], [*candidates, *polled], known, as_of=clock,
-                                                           target=0.5 if batch else 0)
+                                                           target=0.5 if batch and batch.get("allocate", True) else 0)
         if batch:
+            state["latest_ranked"] = _ranked(candidates, last_result["decisions"], clock)
+            if forecast_archive is not None:
+                decisions = {_identity(row): row for row in last_result["decisions"]}
+                forecast_archive.extend({**{key: row.get(key) for key in ("source", "key", "title", "url", "category",
+                    "quote", "quote_at", "close_at", "forecast_at", "probability", "probability_source", "features",
+                    "quant_series", "news_links", "news_contribution_pp", "yes_ask", "no_ask", "yes_bid", "no_bid")},
+                    "decision": decisions.get(_identity(row)), "time_safe_forecast": _identity(row) in projected,
+                    "collection_kind": batch["kind"]} for row in candidates)
+        if batch and batch.get("allocate", True):
             state["last_collection_at"] = clock.isoformat()
             c, p = last_result["coverage"], last_result["portfolio"]
             state["rounds"].append({"as_of": clock.isoformat(), "kind": batch["kind"], "run_url": batch.get("run_url"),
-                      "reviewed": c["analyzed"], "forecasted": len(candidates), "target_count": c["required"],
+                      "reviewed": c["analyzed"], "forecasted": len(candidates), "time_safe_forecasted": len(forecasts), "target_count": c["required"],
                       "placed": c["placed"], "settled": len(last_result["settlements"]), "cash": p["cash_cents"] / 100,
                       "open_cost": p["open_cost_cents"] / 100, "marked_equity": p["marked_equity_cents"] / 100,
                       "trained": metrics.get("trained", 0), "model": metrics.get("model"),
                       "source_counts": dict(Counter(row["source"] for row in candidates)),
+                      "source_health": dict(Counter(item.get("status", "unknown") for item in batch.get("source_health") or []
+                                                    if isinstance(item, dict))),
+                      "new_quoted_contracts": new_quotes,
                       "reasons": c["reason_counts"], **context})
         state["last_direct_checks"] = checks
         if checks:
@@ -207,7 +303,7 @@ def _live_batch(now):
             candidates[key] = {"source": key[0], "key": key[1], "title": data["title"], "url": data.get("url"),
                                "category": data["category"], "event_key": event, "quote_at": row["observed_at"],
                                "quote": data.get("probability"), "close_at": data.get("predicted_close"),
-                               "active": active, **_quotes(row, row)}
+                               "active": active, "liquidity": data.get("liquidity"), "volume_24h": data.get("volume_24h"), **_quotes(row, row)}
     batch = {"as_of": clock.isoformat(), "kind": "hourly public collection", "candidates": list(candidates.values()),
              "source_health": sources, "reported_news": len(news)}
     return batch, news
@@ -222,6 +318,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--marks-only", action="store_true", help="Refresh quotes and official results without a new allocation round")
     mode.add_argument("--collect", action="store_true", help="Gather the current venue books and news feeds")
+    parser.add_argument("--reconcile", action="store_true", help="Refresh archive sources and decision receipts")
     parser.add_argument("--run-url")
     args = parser.parse_args()
     prior = args.prior.read_bytes() if args.prior.is_file() else b""
@@ -229,10 +326,33 @@ def main():
     if args.marks_only and not previous:
         parser.error("--marks-only requires an existing ledger")
     last = _timestamp((previous or {}).get("last_collection_at"))
+    now = datetime.now(timezone.utc)
+    analysis_state = (previous or {}).get("analysis") or {}
+    archive = []
+    if not args.marks_only or args.reconcile:
+        cutoff = (now - timedelta(days=DAYS + 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        if last is None:
+            cutoff = None
+        archive = [_published(data, clock, commit) for clock, commit, data in snapshot_rounds(args.ref, after=cutoff)]
     with research_store.connection(read_only=True) as conn:
         conn.execute("set transaction read only")
-        batches, outcomes, news, quantitative = read_history(conn, after=last, ref=args.ref, marks_only=args.marks_only)
-    now = datetime.now(timezone.utc)
+        database_size = conn.execute("select pg_database_size(current_database())").fetchone()[0]
+        batches, outcomes, news, quantitative = read_history(conn, after=last, ref=args.ref, marks_only=args.marks_only,
+                                                              archived=archive)
+    recovered = []
+    if args.reconcile or (args.collect and analysis_state.get("date") != now.date().isoformat()):
+        stored_positions = ((previous or {}).get("book") or {}).get("positions") or []
+        recovered, provider_status = recover(now, stored_positions)
+        now = datetime.now(timezone.utc)
+        for row in recovered:
+            row["first_seen_at"] = row["last_seen_at"] = now.isoformat()
+        kept = [{"source": row["source"], "key": row["key"], "observed_at": row["observed_at"],
+                 "first_seen_at": row["first_seen_at"], "last_seen_at": row["last_seen_at"], "data": row["data"]}
+                for row in recovered if row["domain"] == "quantitative" and row["data"].get("frequency") == "daily"]
+        analysis_state = {"date": now.date().isoformat(), "quantitative": kept, "provider_status": provider_status}
+    quantitative.extend(analysis_state.get("quantitative") or [])
+    news.extend((previous or {}).get("collected_news") or [])
+    news.extend(row for row in recovered if row["domain"] == "news")
     if args.collect:
         recent = [row for row in batches if _timestamp(row["as_of"]).replace(minute=0, second=0, microsecond=0) == now.replace(minute=0, second=0, microsecond=0)]
         if recent:
@@ -240,15 +360,49 @@ def main():
             batches = [row for row in batches if row not in recent]
         live, recent_news = _live_batch(now)
         live["run_url"] = args.run_url
+        if last and last.replace(minute=0, second=0, microsecond=0) == _timestamp(live["as_of"]).replace(minute=0, second=0, microsecond=0):
+            live.update(allocate=False, kind="same-hour analytical refresh")
         batches.append(live)
         now = _timestamp(live["as_of"])
         news.extend(recent_news)
-    state, publication = build_replay(batches, outcomes, news, quantitative, as_of=now, previous=previous, refresh=not args.skip_direct)
+    forecast_archive = []
+    state, publication = build_replay(batches, outcomes, news, quantitative, as_of=now, previous=previous,
+                                      refresh=not args.skip_direct, forecast_archive=forecast_archive)
+    if args.collect:
+        state["collected_news"] = _retained_news([*((previous or {}).get("collected_news") or []), *recent_news], now)
     if args.collect:
         state["last_source_health"] = live["source_health"]
     if state.get("last_source_health"):
         publication["sources"] = state["last_source_health"]
     args.output.mkdir(parents=True, exist_ok=True)
+    if forecast_archive:
+        with gzip.open(args.output / "forecast-receipts.jsonl.gz", "wt", encoding="utf-8") as file:
+            file.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in forecast_archive)
+    if not args.marks_only or args.reconcile:
+        from .research_replay_correlations import correlation_report
+        from .research_replay_delivery import decision_report
+
+        known = _dedupe_labels([*(previous or {}).get("confirmed_outcomes", []), *outcomes])
+        previous_audit = analysis_state.get("audit") or {}
+        brief_rounds = list(state["rounds"])
+        if args.collect and not live.get("allocate", True):
+            brief_rounds.append({"as_of": live["as_of"], "run_url": live["run_url"], "kind": live["kind"],
+                                 "reviewed": len(live["candidates"]), "reported_news": len(recent_news)})
+        audit = audit_receipts(now, brief_rounds, archive, recovered, analysis_state.get("provider_status") or {})
+        if recovered:
+            analysis_state["shadow"] = _shadow_report(recovered, archive, known, news, quantitative, now)
+            with gzip.open(args.output / "recovery-observations.jsonl.gz", "wt", encoding="utf-8") as file:
+                file.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in recovered)
+        elif previous_audit.get("retrospective"):
+            audit["retrospective"] = previous_audit["retrospective"]
+        analysis_state["audit"] = audit
+        state["analysis"] = analysis_state
+        correlations = correlation_report(quantitative, now)
+        brief = decision_report(publication, state.get("latest_ranked", []), news, correlations, audit, as_of=now)
+        brief.update(paper_only=True, shadow=analysis_state.get("shadow"), provider_status=audit["provider_status"], runs=audit["runs"],
+                     closed_hours=audit["closed_hours"], coverage=audit["coverage"],
+                     ingestion={"database_mib": round(database_size / 1024**2, 1)})
+        _write(args.output / "decision-brief.json", brief)
     _write(args.output / "paper-replay.json", publication)
     _write(args.output / "paper-replay-state.json", state)
     (args.output / "prior.sha256").write_text(hashlib.sha256(prior).hexdigest() if prior else "empty", encoding="utf-8")

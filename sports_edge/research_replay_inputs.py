@@ -98,7 +98,7 @@ def _published(snapshot, clock, commit):
         venue = row.get("venue_reference") or {}
         factor = next((f for f in row.get("factors", []) if f.get("type") == "venue_quote"), {})
         candidate = {key: row.get(key) for key in ("source", "key", "title", "url", "category", "event_key", "quote_at", "close_at")}
-        candidate.update(quote=_probability(venue.get("probability", factor.get("value"))),
+        candidate.update(archived_news=row.get("news", []), quote=_probability(venue.get("probability", factor.get("value"))),
                          active="market_open_not_verified" not in row.get("reason_codes", []),
                          factors=[f for f in row.get("factors", []) if f.get("type") == "market_history"])
         side = str(row.get("side") or "").lower()
@@ -110,7 +110,9 @@ def _published(snapshot, clock, commit):
         candidates.append(candidate)
     slot = (snapshot.get("slots") or [{}])[0]
     return {"as_of": clock.isoformat(), "kind": "published hourly scan", "commit": commit,
-            "run_url": slot.get("run_url"), "candidates": candidates, "reported_news": slot.get("current_articles")}
+            "run_url": slot.get("run_url"), "candidates": candidates, "reviewed": len(candidates),
+            "reported_news": slot.get("current_articles"), "matched_news": slot.get("matched_articles"),
+            "source_health": slot.get("sources")}
 
 
 def _retained(conn, include_market, *, outcomes_only=False):
@@ -135,9 +137,11 @@ def _retained(conn, include_market, *, outcomes_only=False):
             return [], [], resolutions, [], []
         quantitative = cursor.execute("""
             select source,key,observed_at,first_seen_at,last_seen_at,data
-            from quant_research.observations where source='fred' and kind='series'
-            and key in ('DFF','DCOILWTICO','SP500','NASDAQCOM','VIXCLS','DGS10','DGS2')
-            and observed_at >= timestamp '2026-09-01'
+            from quant_research.observations
+            where (source='fred' and kind='series' and data->>'frequency' = 'daily'
+                   or source in ('benchmark-bars','equity-watchlist','twse-bars') and kind='bar'
+                      and (source <> 'twse-bars' or key in ('XTAI:2330','XTAI:2317','XTAI:2454')))
+            and observed_at >= now() - interval '140 days'
             order by observed_at
         """).fetchall()
         news = cursor.execute("""
@@ -166,12 +170,14 @@ def _outcomes(records):
     return outcomes
 
 
-def read_history(conn, after=None, ref=REFERENCE, *, marks_only=False):
+def read_history(conn, after=None, ref=REFERENCE, *, marks_only=False, archived=None):
     forecasts, market_rows, outcomes, news, quantitative = _retained(conn, include_market=after is None and not marks_only, outcomes_only=marks_only)
     if marks_only:
         return [], _outcomes(outcomes), [], []
     batches = _archived_forecasts(forecasts, _index_markets(market_rows), after)
-    batches.extend(_published(snapshot, clock, commit) for clock, commit, snapshot in snapshot_rounds(ref, after=after))
+    if archived is None:
+        archived = [_published(snapshot, clock, commit) for clock, commit, snapshot in snapshot_rounds(ref, after=after)]
+    batches.extend(batch for batch in archived if after is None or _timestamp(batch["as_of"]) > after)
     batches.sort(key=lambda slot: (slot["as_of"], slot["kind"]))
     return batches, _outcomes(outcomes), news, quantitative
 
@@ -210,7 +216,7 @@ def contextualize(candidates, news, now, quote_history, quantitative=()):
         stamp = _timestamp(row.get("quote_at"))
         prior = quote_history.get(f"{identity[0]}:{identity[1]}", [])
         features = {}
-        if stamp and quote is not None:
+        if stamp and stamp <= now and quote is not None:
             moments = [(point, _timestamp(point[0])) for point in prior]
             for label, minimum, maximum in (
                 ("odds_short", timedelta(minutes=20), timedelta(hours=4)),
@@ -221,15 +227,27 @@ def contextualize(candidates, news, now, quote_history, quantitative=()):
                     features[label] = quote - old[-1][1]
             if not prior or _timestamp(prior[-1][0]) < stamp:
                 quote_history[f"{identity[0]}:{identity[1]}"] = [*prior[-9:], [stamp.isoformat(), quote]]
-        title = row["title"].casefold()
+        title = str(row.get("title") or "").casefold()
         patterns = ((r"fed(?:eral reserve)?|fomc", "DFF"), (r"s&p 500", "SP500"),
                     (r"wti|crude oil", "DCOILWTICO"), (r"nasdaq", "NASDAQCOM"),
-                    (r"10.year treasury", "DGS10"), (r"2.year treasury", "DGS2"), (r"\bvix\b", "VIXCLS"))
+                    (r"10.year treasury", "DGS10"), (r"2.year treasury", "DGS2"), (r"\bvix\b", "VIXCLS"),
+                    (r"tsmc|taiwan semiconductor", "XTAI:2330"), (r"hon hai|foxconn", "XTAI:2317"),
+                    (r"mediatek", "XTAI:2454"), (r"henry hub|natural gas", "DHHNGSP"),
+                    (r"brent", "DCOILBRENTEU"), (r"russell 2000", "RU2000PR"))
         series = next((name for pattern, name in patterns if name in quant and re.search(pattern, title)), None)
         if series:
             features.update(quant[series])
             row["quant_series"] = series
-        _, links = _news_features(index, row["title"], now)
+        _, links = _news_features(index, str(row.get("title") or ""), now)
+        found = {item["url"]: item for item in links}
+        for item in row.get("archived_news") or []:
+            if not isinstance(item, dict):
+                continue
+            available = _timestamp(item.get("available_at"))
+            if available and available <= now and item.get("title") and item.get("url"):
+                found.setdefault(item["url"], item)
+        links = list(found.values())[:5]
+        row["news_links"] = links
         domains = {urlsplit(item["url"]).hostname for item in links if item.get("url")}
         domains.discard(None)
         if domains:

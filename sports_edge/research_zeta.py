@@ -27,6 +27,7 @@ from .research_zeta_portfolio import evaluate_portfolio
 SNAPSHOT_URL = "https://raw.githubusercontent.com/mcharniuk1-spec/polymarket/zeta-state/zeta.json"
 PAPER_STATE_URL = "https://raw.githubusercontent.com/mcharniuk1-spec/polymarket/zeta-state/state.json"
 REPLAY_URL = "https://raw.githubusercontent.com/mcharniuk1-spec/polymarket/paper-replay-state/paper-replay.json"
+BRIEF_URL = "https://raw.githubusercontent.com/mcharniuk1-spec/polymarket/paper-replay-state/decision-brief.json"
 LISTINGS_URL = "https://raw.githubusercontent.com/mcharniuk1-spec/polymarket/zeta-state/listings.json"
 MAX_SNAPSHOT_BYTES = 2_500_000
 VENUES = ("polymarket", "kalshi")

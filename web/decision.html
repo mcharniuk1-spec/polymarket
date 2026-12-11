@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>Decision Brief · Quant Research</title>
+    <link rel="icon" href="/favicon.ico" type="image/svg+xml">
+    <link rel="stylesheet" href="/zeta.css">
+    <link rel="stylesheet" href="/decision.css">
+    <script defer src="/decision.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to decision brief</a>
+    <header class="top">
+      <div class="frame bar">
+        <a class="logo" href="/research"><span class="logo-mark" aria-hidden="true">Q</span> Quant Research</a>
+        <nav class="tabs" aria-label="Research views">
+          <a href="/research/decisions" aria-current="page">Decision Brief</a>
+          <a href="/betting">Paper Portfolio</a>
+          <a href="/research/reports">Research Reports</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main" class="frame">
+      <header class="intro">
+        <div>
+          <h1>Decision Brief</h1>
+          <p>Follow ranked contracts, evidence available at decision time, and outcomes in the virtual portfolio.</p>
+        </div>
+        <div class="snapshot">
+          <p id="brief-status" class="caption" role="status">Loading the decision brief…</p>
+          <button type="button" class="button" id="brief-refresh">Refresh brief</button>
+        </div>
+      </header>
+      <nav class="brief-index" aria-label="Brief chapters">
+        <a href="#overview">Overview</a>
+        <a href="#ranked">Ranked contracts</a>
+        <a href="#positions">Historical positions</a>
+        <a href="#correlations">Cross-market correlations</a>
+        <a href="#coverage">Daily coverage</a>
+      </nav>
+      <div id="brief-content" class="brief-content" hidden>
+        <section id="overview" class="panel" aria-labelledby="overview-title">
+          <div class="section-head"><h2 id="overview-title">Portfolio and model</h2><a class="text-link" href="/betting">Open Paper Portfolio ↗</a></div>
+          <div id="brief-summary"></div>
+          <div id="brief-model" class="brief-model"></div>
+          <details class="brief-method" id="brief-method" hidden><summary>Method and assumptions</summary><div id="brief-method-body"></div></details>
+        </section>
+        <section id="ranked" class="panel" aria-labelledby="ranked-title">
+          <div class="section-head"><div><h2 id="ranked-title">Ranked contracts</h2><p class="caption">Paper candidates and contracts under review as of the brief.</p></div></div>
+          <div id="brief-undo" role="status" hidden></div>
+          <div id="brief-ranked" class="brief-list"></div>
+        </section>
+        <section id="positions" class="panel" aria-labelledby="positions-title">
+          <div class="section-head"><div><h2 id="positions-title">Historical positions</h2><p class="caption" id="brief-history-note"></p></div></div>
+          <div class="brief-results">
+            <section aria-labelledby="best-title"><h3 id="best-title">Highest P&amp;L</h3><div id="brief-best" class="brief-list"></div></section>
+            <section aria-labelledby="worst-title"><h3 id="worst-title">Lowest P&amp;L</h3><div id="brief-worst" class="brief-list"></div></section>
+          </div>
+        </section>
+        <section id="correlations" class="panel" aria-labelledby="correlations-title">
+          <div class="section-head"><div><h2 id="correlations-title">Cross-market correlations</h2><p class="caption">Measured associations for the indicated samples and lags.</p></div></div>
+          <div id="brief-correlations"></div>
+        </section>
+        <section id="coverage" class="panel" aria-labelledby="coverage-title">
+          <div class="section-head"><div><h2 id="coverage-title">Daily coverage</h2><p class="caption">UTC dates, chronologically ordered.</p></div></div>
+          <div id="brief-daily"></div>
+          <div id="brief-news"></div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

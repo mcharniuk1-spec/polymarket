@@ -50,6 +50,18 @@
       "destination": "/web/research.html"
     },
     {
+      "source": "/research/decisions",
+      "destination": "/web/decision.html"
+    },
+    {
+      "source": "/decision.js",
+      "destination": "/web/decision.js"
+    },
+    {
+      "source": "/decision.css",
+      "destination": "/web/decision.css"
+    },
+    {
       "source": "/research/insights",
       "destination": "/web/research.html"
     },

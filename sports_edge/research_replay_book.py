@@ -118,6 +118,9 @@ def _offer(row, category, clock, now):
             "ask": float(ask), "entry_price": float(entry), "net_edge": float(edge), "nonpositive_edge": edge <= 0,
             "score": float(score) if score is not None else None, "evidence_count": strength, "desired_stake_cents": desired,
             "probability_available_at": _time(p_clock).isoformat() if p_clock is not None else now.isoformat(),
+            "features": row.get("features") or {}, "quant_series": row.get("quant_series"),
+            "probability_source": row.get("probability_source"), "news_links": (row.get("news_links") or [])[:3],
+            "news_contribution_pp": row.get("news_contribution_pp"),
             "quote_source": str(row.get("quote_source") or row.get("source") or "")}, None
 
 
