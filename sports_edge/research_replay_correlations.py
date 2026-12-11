@@ -284,6 +284,20 @@ def _priority(series):
     return theme, -len(series["points"]), series["source"], key
 
 
+def distinct_market_pairs(pairs):
+    """Treat the same series IDs from alternative providers as one market pair."""
+    unique = {}
+    for pair in pairs:
+        left, right = pair["left"], pair["right"]
+        if left == right:
+            continue
+        key = tuple(sorted((left, right)))
+        previous = unique.get(key)
+        if previous is None or pair["end"] > previous["end"]:
+            unique[key] = pair
+    return list(unique.values())
+
+
 def correlation_report(quantitative, as_of):
     """Align completed daily sessions and separate revised history from timed validation."""
     now = _timestamp(as_of)
@@ -291,10 +305,18 @@ def correlation_report(quantitative, as_of):
         raise ValueError("correlation as_of requires a timezone-aware timestamp")
     today = now.date()
     series, seen, excluded = _series(quantitative, now)
+    energy_aliases = {"DCOILWTICO", "DCOILBRENTEU", "DHHNGSP"}
+    preferred_energy = {}
+    for row in series:
+        if row["key"] in energy_aliases:
+            previous = preferred_energy.get(row["key"])
+            if previous is None or row["latest"].day > previous["latest"].day:
+                preferred_energy[row["key"]] = row
+    series = [row for row in series if row["key"] not in energy_aliases] + list(preferred_energy.values())
     series.sort(key=_priority)
     latest = [_daily(row, today) for row in series[:MAX_SERIES]]
     pair_rows = [_pair(a, b, today) for a, b in combinations(series[:MAX_SERIES], 2)]
-    pairs = [row for row in pair_rows if row and row["n"] >= MIN_CORRELATION]
+    pairs = distinct_market_pairs(row for row in pair_rows if row and row["n"] >= MIN_CORRELATION)
     pairs.sort(key=lambda row: (row["pearson_r"] is None, -(abs(row["pearson_r"]) if row["pearson_r"] is not None else 0),
                                 row["left"], row["right"]))
     return {"as_of": now.isoformat(), "status": "ready" if any(row["pearson_r"] is not None for row in pairs) else "insufficient_sample",
