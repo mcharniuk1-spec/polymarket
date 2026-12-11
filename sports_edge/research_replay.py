@@ -26,6 +26,12 @@ MAX_OVERDUE_REFRESH = 120
 MARK_BATCH_SIZE = 30
 MAX_PUBLISHED_POSITIONS = 1000
 MAX_CONTINUITY_BYTES = 12 * 1024 * 1024
+LICENSED_FRED_KEYS = {"SP500", "NASDAQCOM", "NASDAQ100", "DJIA", "VIXCLS", "DCOILWTICO", "DCOILBRENTEU", "DHHNGSP"}
+
+
+def _licensed_price(row):
+    return row.get("source") == "eia-energy" or row.get("source") == "fred" and row.get("key") in LICENSED_FRED_KEYS
+
 
 
 def _identity(row):
@@ -375,9 +381,11 @@ def main():
             row["first_seen_at"] = row["last_seen_at"] = now.isoformat()
         kept = [{"source": row["source"], "key": row["key"], "observed_at": row["observed_at"],
                  "first_seen_at": row["first_seen_at"], "last_seen_at": row["last_seen_at"], "data": row["data"]}
-                for row in recovered if row["domain"] == "quantitative" and row["data"].get("frequency") == "daily"]
+                for row in recovered if row["domain"] == "quantitative" and row["data"].get("frequency") == "daily"
+                and not _licensed_price(row)]
         analysis_state = {"date": now.date().isoformat(), "quantitative": kept, "provider_status": provider_status}
     quantitative.extend(analysis_state.get("quantitative") or [])
+    quantitative.extend(row for row in recovered if _licensed_price(row))
     news.extend((previous or {}).get("collected_news") or [])
     archive_news = [row for row in recovered if row["domain"] == "news" and row["data"].get("availability_basis") == "archived_snapshot"]
     news.extend(archive_news)
@@ -420,12 +428,18 @@ def main():
         if recovered:
             analysis_state["shadow"] = _shadow_report(recovered, archive, known, news, quantitative, now)
             with gzip.open(args.output / "recovery-observations.jsonl.gz", "wt", encoding="utf-8") as file:
-                file.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in recovered)
+                file.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in recovered if not _licensed_price(row))
         elif previous_audit.get("retrospective"):
             audit["retrospective"] = previous_audit["retrospective"]
         analysis_state["audit"] = audit
         state["analysis"] = analysis_state
-        correlations = correlation_report(quantitative, now)
+        correlations = analysis_state.get("daily_correlations") if not recovered else None
+        if correlations is None:
+            correlations = correlation_report(quantitative, now)
+            for record in correlations.get("daily", {}).get("latest", []):
+                if _licensed_price(record):
+                    record["value"] = None
+            analysis_state["daily_correlations"] = correlations
         brief = decision_report(publication, state.get("latest_ranked", []), news, correlations, audit, as_of=now)
         cap = os.environ.get("RESEARCH_MAX_DATABASE_MB") or "420"
         brief.update(paper_only=True, shadow=analysis_state.get("shadow"), provider_status=audit["provider_status"], runs=audit["runs"],

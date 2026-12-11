@@ -23,7 +23,7 @@ ZETA = "Zeta Hourly Paper Research"
 FIRST_RECEIPT_HOUR = {PAPER: datetime(2026, 12, 6, 19, tzinfo=timezone.utc),
                       ZETA: datetime(2026, 12, 5, 13, tzinfo=timezone.utc)}
 RECOVERY_SOURCES = ("news-history-2026", "gdelt-2026-sample", "fred", "polymarket-history",
-                    "kalshi-candles", "twse-equity-history")
+                    "kalshi-candles", "twse-equity-history", "eia-energy")
 
 
 def _run_id(url):
@@ -90,6 +90,10 @@ def _fred_daily():
 def _archive_feed(name):
     if name == "fred":
         return _fred_daily()
+    if name == "eia-energy":
+        from .research_energy_spot import energy_spot
+
+        return energy_spot()
     rows = []
     try:
         if name == "gdelt-2026-sample":
@@ -164,6 +168,11 @@ def recover(now, positions):
     data, status = [], {}
     for name in RECOVERY_SOURCES:
         rows, result = futures[name].result()
+        if name == "eia-energy" and rows:
+            fred_dates = {(row["key"], row["observed_at"]) for row in data if row["source"] == "fred"}
+            rows = [row for row in rows if (row["key"], row["observed_at"]) not in fred_dates]
+            if not rows:
+                result = "covered_by_fred"
         status[name] = {"status": result, "rows": len(rows)}
         data.extend({**row, "first_seen_at": now.isoformat(), "last_seen_at": now.isoformat()} for row in rows)
     # Retain exact venue/time identities, including both sides when the provider supplies them.
@@ -229,7 +238,7 @@ def audit_receipts(now, rounds, archived, recovery, statuses):
         if start.date().isoformat() <= day <= now.date().isoformat():
             by_day[day][row["source"]] += 1
     domains = {"news-history-2026": "news", "gdelt-2026-sample": "news", "fred": "quantitative",
-               "twse-equity-history": "quantitative", "twse-history": "quantitative",
+               "twse-equity-history": "quantitative", "twse-history": "quantitative", "eia-energy": "quantitative",
                "kalshi-candles": "prediction", "polymarket-history": "prediction"}
     retrospective = []
     for i in range((now.date() - start.date()).days + 1):
