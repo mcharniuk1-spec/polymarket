@@ -52,7 +52,44 @@ def github_runs(start, *, token=None):
     raise ValueError("Actions receipt pagination exceeded its bound")
 
 
+def _fred_daily():
+    keys = ("SP500", "NASDAQCOM", "NASDAQ100", "DJIA", "VIXCLS", "DGS2", "DGS10", "DFF", "DCOILWTICO",
+            "DCOILBRENTEU", "DHHNGSP", "DTWEXBGS", "DEXUSEU")
+    config = source._config()["fred"]
+    now = datetime.now(timezone.utc)
+    first, last = (now - timedelta(days=45)).date().isoformat(), now.date().isoformat()
+    endpoint = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+
+    def read_series(key):
+        try:
+            label, region, sector, unit, frequency = config[key]
+            payload = source._get(endpoint, {"id": key, "cosd": first})
+            output = []
+            for doc in source._fred_documents(payload):
+                reader = source._csv(doc)
+                if key not in (reader.fieldnames or []):
+                    continue
+                for item in reader:
+                    day = item.get("observation_date") or item.get("DATE") or ""
+                    value = source._number(item.get(key))
+                    if first <= day <= last and value is not None:
+                        output.append(source._row("quantitative", "fred", "series", key, day, value=value,
+                                                  name=label, region=region, sector=sector, unit=unit,
+                                                  frequency=frequency, vintage="latest_revision",
+                                                  url=f"https://fred.stlouisfed.org/series/{key}"))
+            return output
+        except (source.SourceError, KeyError, ValueError, OSError):
+            return []
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        groups = list(pool.map(read_series, keys))
+    rows = [row for group in groups for row in group]
+    return rows, ("published_history" if all(groups) else "partial") if rows else "unavailable"
+
+
 def _archive_feed(name):
+    if name == "fred":
+        return _fred_daily()
     rows = []
     try:
         if name == "gdelt-2026-sample":
@@ -64,8 +101,8 @@ def _archive_feed(name):
 
             records = collect_equity_history(limit=180, lookback_days=DAYS + 1)
         else:
-            cap = {"fred": 5000, "news-history-2026": 80, "polymarket-history": 1800}[name]
-            records = source.collect(name, limit=cap, lookback_days=45 if name == "fred" else DAYS + 1)
+            cap = {"news-history-2026": 80, "polymarket-history": 1800}[name]
+            records = source.collect(name, limit=cap, lookback_days=DAYS + 1)
         rows.extend(records)
     except (source.SourceError, OSError, ValueError):
         return rows, "partial" if rows else "unavailable"
