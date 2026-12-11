@@ -243,8 +243,10 @@ def _news(ranked, news, now):
     links = {}
     for row in ranked:
         for article in row["news_links"]:
-            by_article = links.setdefault(article["url"], {**article, "linked_markets": []})
-            by_article["linked_markets"].append({field: row[field] for field in ("source", "key", "title", "url")})
+            by_article = links.setdefault(article["url"], {**article, "market_count": 0, "events": {}})
+            group = (row["source"], row.get("event_key") or row["key"])
+            by_article["market_count"] += 1
+            by_article["events"].setdefault(group, {field: row[field] for field in ("source", "key", "title", "url")})
     _, indexed = _article_index([row for row in _rows(news) if row.get("source")], now)
     daily = [article for article in indexed if article["available"].date() == now.date() and _url(article.get("url"))]
     publishers = Counter(article["publisher"] for article in daily if article["publisher"])
@@ -253,10 +255,11 @@ def _news(ranked, news, now):
     for article in daily:
         link = _link(article, now)
         if link and link["url"] not in links:
-            links[link["url"]] = {**link, "linked_markets": []}
-    rows = sorted(links.values(), key=lambda row: (len(row["linked_markets"]), row["available_at"], row["url"]), reverse=True)
-    return columns, [{**row, "market_count": len(row["linked_markets"]), "linked_markets": row["linked_markets"][:5],
-                      "basis": "linked_headline" if row["linked_markets"] else "observed_timing"} for row in rows[:NEWS_LIMIT]]
+            links[link["url"]] = {**link, "market_count": 0, "events": {}}
+    rows = sorted(links.values(), key=lambda row: (len(row["events"]), row["available_at"], row["url"]), reverse=True)
+    return columns, [{**{key: value for key, value in row.items() if key != "events"},
+                      "event_count": len(row["events"]), "linked_markets": list(row["events"].values())[:5],
+                      "basis": "linked_headline" if row["events"] else "observed_timing"} for row in rows[:NEWS_LIMIT]]
 
 
 def _receipt_clock(row):

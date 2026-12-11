@@ -299,13 +299,14 @@ def _headline_overlap(query: tuple[set[str], set[str]], article_terms: set[str])
     return overlap
 
 
-def _news_features(index: tuple[list[datetime], list[dict]], title: str, as_of: datetime) -> tuple[bool, list[dict]]:
+def _news_features(index: tuple[list[datetime], list[dict]], title: str, as_of: datetime, *, relevance=None) -> tuple[bool, list[dict]]:
     dates, articles = index
     available = [article for article in articles[bisect_left(dates, as_of - NEWS_WINDOW):bisect_right(dates, as_of)]
                  if article["available"] <= as_of]
     query = _headline_query(title)
     matched = [(_headline_overlap(query, article["terms"]), article) for article in available]
-    matched = sorted(((overlap, article) for overlap, article in matched if overlap),
+    matched = sorted(((overlap, article) for overlap, article in matched
+                      if overlap and (relevance is None or relevance(overlap))),
                      key=lambda item: (len(item[0]), item[1]["reference"], item[1]["url"]), reverse=True)
     evidence = []
     headlines = set()

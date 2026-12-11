@@ -102,7 +102,8 @@ function evidenceList(evidence) {
         item.published_at ? "Published " + stamp(item.published_at) : "",
         item.available_at ? "Available " + stamp(item.available_at) : "",
         item.observed_at ? "Observed " + stamp(item.observed_at) : "",
-        valid(item.market_count) ? count(item.market_count) + " linked markets" : ""));
+        valid(item.event_count) ? count(item.event_count) + (item.event_count === 1 ? " linked event" : " linked events") :
+          valid(item.market_count) ? count(item.market_count) + " linked markets" : ""));
     }
     list.append(detail);
   }

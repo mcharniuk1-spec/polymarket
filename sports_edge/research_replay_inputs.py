@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import json
 import re
 import subprocess
@@ -11,11 +12,17 @@ from urllib.parse import urlsplit
 
 from . import research_sources as feeds
 from .research_insights import _timestamp
-from .research_learning import _article_index, _news_features, _probability
+from .research_learning import _article_index, _news_features, _probability, _terms
 
 REFERENCE = "refs/remotes/origin/zeta-state"
 VENUES = {"kalshi", "polymarket"}
 CATEGORIES = {"macroeconomics", "politics", "stocks_trade"}
+GENERIC_NEWS_TERMS = {
+    "white", "house", "press", "secretary", "president", "presidential", "trump", "united", "states",
+    "administration", "office", "government", "senate", "congress", "market", "markets", "price", "prices",
+    "stocks", "stock", "company", "companies", "index", "average", "report", "reports", "first", "next",
+    "second", "third", "fourth", "quarter", "year", "monthly", "weekly", "daily", "week", "month", "today",
+} | {word.lower() for word in (*calendar.month_name, *calendar.month_abbr, *calendar.day_name, *calendar.day_abbr)}
 
 
 def snapshot_rounds(ref=REFERENCE, *, after=None):
@@ -206,6 +213,22 @@ def _quantitative_context(records, now):
     return signals
 
 
+def _specific_news_overlap(title, overlap):
+    overlap = set(overlap)
+    if not (overlap - GENERIC_NEWS_TERMS):
+        return False
+    if re.search(r"\b(?:fomc|fed(?:eral reserve)?)\b", title, re.IGNORECASE):
+        if not (overlap & {"fed", "fomc"} or {"federal", "reserve"} <= overlap):
+            return False
+    if re.search(r"\bpress secretary\b", title, re.IGNORECASE) and not {"press", "secretary"} <= overlap:
+        return False
+    appointment = re.match(r"^will (.{3,70}?) (?:be|become) (?:the )?next\b", title, re.IGNORECASE)
+    if appointment:
+        subject = re.findall(r"[^\W\d_]+", appointment.group(1).casefold())
+        return bool(subject and (subject[-1] in overlap or _terms(subject[-1]) & overlap))
+    return True
+
+
 def contextualize(candidates, news, now, quote_history, quantitative=()):
     index = _article_index(news, now)
     matches = set()
@@ -238,14 +261,16 @@ def contextualize(candidates, news, now, quote_history, quantitative=()):
         if series:
             features.update(quant[series])
             row["quant_series"] = series
-        _, links = _news_features(index, str(row.get("title") or ""), now)
+        _, links = _news_features(index, title, now, relevance=lambda overlap: _specific_news_overlap(title, overlap))
         found = {item["url"]: item for item in links}
         for item in row.get("archived_news") or []:
             if not isinstance(item, dict):
                 continue
             available = _timestamp(item.get("available_at"))
             if available and available <= now and item.get("title") and item.get("url"):
-                found.setdefault(item["url"], item)
+                overlap = set(item.get("matched_terms") or (_terms(title) & _terms(str(item["title"]))))
+                if len(overlap) >= 2 and _specific_news_overlap(title, overlap):
+                    found.setdefault(item["url"], {**item, "matched_terms": sorted(overlap)})
         links = list(found.values())[:5]
         row["news_links"] = links
         domains = {urlsplit(item["url"]).hostname for item in links if item.get("url")}
