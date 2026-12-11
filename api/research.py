@@ -1,4 +1,5 @@
 import json
+from time import time
 from urllib.parse import parse_qs, urlsplit
 
 from sports_edge.research_store import dashboard_payload
@@ -13,7 +14,7 @@ class handler(JsonHandler):
             from sports_edge.research_zeta import BRIEF_URL, fetch_document
 
             try:
-                payload = fetch_document(BRIEF_URL)
+                payload = fetch_document(f'{BRIEF_URL}?minute={int(time()) // 60}')
                 brief = json.loads(payload) if payload else None
                 if isinstance(brief, dict) and brief.get("schema") == 1 and brief.get("paper_only") is True:
                     correlations = brief.get("correlations")
