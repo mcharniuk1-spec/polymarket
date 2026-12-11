@@ -625,9 +625,9 @@ def run(previous: dict, *, now: datetime | None = None, fresh_input=None, databa
     return public, state
 
 
-def _write(path: Path, payload: dict):
+def _write(path: Path, payload: dict, *, max_bytes: int = MAX_SNAPSHOT_BYTES):
     raw = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode() + b"\n"
-    if len(raw) > MAX_SNAPSHOT_BYTES:
+    if len(raw) > max_bytes:
         raise ValueError("Zeta output exceeds the bounded publication size")
     path.write_bytes(raw)
 

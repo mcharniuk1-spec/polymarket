@@ -24,6 +24,7 @@ MAX_OPEN_REFRESH = 700
 MAX_OVERDUE_REFRESH = 120
 MARK_BATCH_SIZE = 30
 MAX_PUBLISHED_POSITIONS = 1000
+MAX_CONTINUITY_BYTES = 12 * 1024 * 1024
 
 
 def _identity(row):
@@ -418,7 +419,7 @@ def main():
                                 "cap_mib": int(cap) if cap.isdecimal() else 420})
         _write(args.output / "decision-brief.json", brief)
     _write(args.output / "paper-replay.json", publication)
-    _write(args.output / "paper-replay-state.json", state)
+    _write(args.output / "paper-replay-state.json", state, max_bytes=MAX_CONTINUITY_BYTES)
     (args.output / "prior.sha256").write_text(hashlib.sha256(prior).hexdigest() if prior else "empty", encoding="utf-8")
     print(json.dumps(publication["summary"]))
     return 0
