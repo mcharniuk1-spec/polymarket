@@ -169,7 +169,7 @@ def _mark(position, candidate, now):
     row, _, clock, conflict = candidate or ({}, None, None, None)
     if clock and not conflict and now - clock[0] <= MAX_QUOTE_AGE:
         side = position["side"]
-        price = _probability(row.get(f"{side}_bid"))
+        price = _probability(row.get(f"{side}_bid")) if row.get("book_executable") is not False else None
         basis = "direct_side_bid"
         if price is None or price == 0:
             price = _probability(row.get(f"{side}_midpoint", row.get(f"{side}_mid")))

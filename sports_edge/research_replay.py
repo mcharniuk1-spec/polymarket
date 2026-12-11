@@ -19,6 +19,7 @@ from .research_replay_inputs import REFERENCE, _published, contextualize, read_h
 from .research_replay_recovery import DAYS, audit_receipts, recover, recovered_batches
 from .research_replay_model import replay_forecasts
 from .research_zeta import _collect, _write
+from .research_zeta_portfolio import MAX_SPREAD
 
 MAX_OPEN_REFRESH = 700
 MAX_OVERDUE_REFRESH = 120
@@ -138,25 +139,26 @@ def _ranked(candidates, decisions, now):
             continue
         probability = row["probability"]
         offers = []
+        status = row.get("book_executable") is not False
         for side, expected in (("yes", probability), ("no", 1 - probability)):
             ask = row.get(f"{side}_ask")
             entry = ask + float(ALLOWANCE) if ask is not None else None
-            if entry is not None and 0 < ask < entry < 1:
+            if status and entry is not None and 0 < ask < entry < 1:
                 offers.append((expected - entry, side, expected, entry, ask))
-        if not offers:
-            continue
-        edge, side, chance, entry, ask = max(offers)
+        edge, side, chance, entry, ask = max(offers) if offers else (None, None, None, None, None)
         decision = by_id.get(_identity(row), {})
         result = {key: row.get(key) for key in ("source", "key", "title", "url", "category", "quote_at", "close_at",
                   "forecast_at", "probability", "probability_source", "event_key", "news_links", "quant_series",
                   "features", "features_available_at", "news_contribution_pp", "evidence_count", "liquidity", "volume_24h",
                   "yes_ask", "yes_bid", "no_ask", "no_bid")}
         result.update(status="paper" if decision.get("status") == "placed" else "watch",
-                      reason=decision.get("reason") or "reviewed_without_new_allocation",
+                      reason=decision.get("reason") or ("reviewed_without_new_allocation" if offers else "quote_not_executable"),
+                      book_executable=status,
                       side=side, side_probability=chance, entry_price=entry, ask=ask, net_edge=edge,
-                      venue_probability=row["quote"], active=True, quote_available_at=now.isoformat(), spread=ask - row[f"{side}_bid"] if row.get(f"{side}_bid") is not None else None)
+                      venue_probability=row["quote"], active=True, quote_available_at=now.isoformat(),
+                      spread=ask - row[f"{side}_bid"] if ask is not None and row.get(f"{side}_bid") is not None else None)
         ranked.append(result)
-    ranked.sort(key=lambda row: (row["net_edge"] <= 0, -row["net_edge"], -row["evidence_count"],
+    ranked.sort(key=lambda row: (row["net_edge"] is None, -(row["net_edge"] or 0), -row["evidence_count"],
                                  row["close_at"], row["source"], row["key"]))
     return ranked[:120]
 
@@ -247,7 +249,7 @@ def build_replay(batches, outcomes, news, quantitative, *, as_of, previous=None,
                 decisions = {_identity(row): row for row in last_result["decisions"]}
                 forecast_archive.extend({**{key: row.get(key) for key in ("source", "key", "title", "url", "category",
                     "quote", "quote_at", "close_at", "forecast_at", "probability", "probability_source", "features",
-                    "quant_series", "news_links", "news_contribution_pp", "yes_ask", "no_ask", "yes_bid", "no_bid")},
+                    "quant_series", "news_links", "news_contribution_pp", "yes_ask", "no_ask", "yes_bid", "no_bid", "book_executable")},
                     "decision": decisions.get(_identity(row)), "time_safe_forecast": _identity(row) in projected,
                     "collection_kind": batch["kind"]} for row in candidates)
         if batch and batch.get("allocate", True):
@@ -287,6 +289,17 @@ def build_replay(batches, outcomes, news, quantitative, *, as_of, previous=None,
     return state, out
 
 
+def _live_quote(data, quotes):
+    yes_bid, yes_ask, no_bid, no_ask = (quotes[field] for field in ("yes_bid", "yes_ask", "no_bid", "no_ask"))
+    coherent = (None not in (yes_bid, yes_ask, no_bid, no_ask)
+                and 0 < yes_bid <= yes_ask < 1 and 0 < no_bid <= no_ask < 1
+                and yes_ask - yes_bid <= float(MAX_SPREAD) + 1e-8
+                and no_ask - no_bid <= float(MAX_SPREAD) + 1e-8
+                and abs(yes_bid + no_ask - 1) <= 0.02 and abs(yes_ask + no_bid - 1) <= 0.02
+                and data.get("yes_ask_size") != 0 and data.get("no_ask_size") != 0)
+    return ((yes_bid + yes_ask) / 2, True) if coherent else (data.get("probability"), False)
+
+
 def _live_batch(now):
     from .research_replay_inputs import CATEGORIES, _quotes
 
@@ -302,10 +315,12 @@ def _live_batch(now):
             active = published and str(data.get("status")).lower() in {"active", "open", "trading"}
             event = data.get("event_ticker") or data.get("event_key") or data.get("url") or row["key"]
             key = row["source"], str(row["key"])
+            quotes = _quotes(row, row)
+            reference, executable = _live_quote(data, quotes)
             candidates[key] = {"source": key[0], "key": key[1], "title": data["title"], "url": data.get("url"),
                                "category": data["category"], "event_key": event, "quote_at": row["observed_at"],
-                               "quote": data.get("probability"), "close_at": data.get("predicted_close"),
-                               "active": active, "liquidity": data.get("liquidity"), "volume_24h": data.get("volume_24h"), **_quotes(row, row)}
+                               "quote": reference, "close_at": data.get("predicted_close"), "book_executable": executable,
+                               "active": active, "liquidity": data.get("liquidity"), "volume_24h": data.get("volume_24h"), **quotes}
     batch = {"as_of": clock.isoformat(), "kind": "hourly public collection", "candidates": list(candidates.values()),
              "source_health": sources, "reported_news": len(news)}
     return batch, news
