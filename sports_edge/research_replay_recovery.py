@@ -18,13 +18,12 @@ from .research_learning import _probability
 
 DAYS = 7
 GITHUB_REPOSITORY = "mcharniuk1-spec/polymarket"
-ENGINE = "Global Research Engine"
 PAPER = "Chronological Paper Coverage"
 ZETA = "Zeta Hourly Paper Research"
 FIRST_RECEIPT_HOUR = {PAPER: datetime(2026, 12, 6, 19, tzinfo=timezone.utc),
                       ZETA: datetime(2026, 12, 5, 13, tzinfo=timezone.utc)}
-TWSE = "https://www.twse.com.tw/rwd/en/afterTrading/STOCK_DAY"
-RECOVERY_SOURCES = ("news-history-2026", "fred", "polymarket-history", "kalshi-candles", "twse-history")
+RECOVERY_SOURCES = ("news-history-2026", "gdelt-2026-sample", "fred", "polymarket-history",
+                    "kalshi-candles", "twse-equity-history")
 
 
 def _run_id(url):
@@ -56,35 +55,21 @@ def github_runs(start, *, token=None):
 def _archive_feed(name):
     rows = []
     try:
-        cap = {"fred": 5000, "news-history-2026": 80, "polymarket-history": 1800}[name]
-        rows.extend(source.collect(name, limit=cap, lookback_days=45 if name == "fred" else DAYS + 1))
-    except (source.SourceError, OSError):
+        if name == "gdelt-2026-sample":
+            from .research_gdelt import collect_gdelt
+
+            records = collect_gdelt(limit=270, lookback_days=DAYS + 2)
+        elif name == "twse-equity-history":
+            from .research_equity_history import collect_equity_history
+
+            records = collect_equity_history(limit=180, lookback_days=DAYS + 1)
+        else:
+            cap = {"fred": 5000, "news-history-2026": 80, "polymarket-history": 1800}[name]
+            records = source.collect(name, limit=cap, lookback_days=45 if name == "fred" else DAYS + 1)
+        rows.extend(records)
+    except (source.SourceError, OSError, ValueError):
         return rows, "partial" if rows else "unavailable"
     return rows, "published_history" if rows else "no_records_returned"
-
-
-def _equity_history(start, now):
-    symbols = {"2330": "TSMC", "2317": "Hon Hai", "2454": "MediaTek"}
-    window = {start.replace(day=1), now.replace(day=1)}
-    records, failed = [], 0
-    for month in sorted(window):
-        for ticker, name in symbols.items():
-            try:
-                reply = source._json(TWSE, {"date": month.strftime("%Y%m%d"), "stockNo": ticker, "response": "json"})
-                if reply.get("stat") != "OK" or not isinstance(reply.get("data"), list):
-                    failed += 1
-                    continue
-                for item in reply["data"]:
-                    day = datetime.strptime(item[0], "%Y/%m/%d").replace(tzinfo=timezone.utc)
-                    price = source._number(item[6])
-                    if start.date() <= day.date() <= now.date() and price is not None and price > 0:
-                        records.append(source._row("quantitative", "twse-history", "bar", f"XTAI:{ticker}", day.isoformat(),
-                                                   symbol=ticker, value=price, close=price, unit="TWD", name=name,
-                                                   frequency="daily", url=TWSE + "?" + urlencode({"date": month.strftime("%Y%m%d"),
-                                                                                                "stockNo": ticker, "response": "json"})))
-            except (source.SourceError, ValueError, IndexError, AttributeError, TypeError):
-                failed += 1
-    return records, ("partial" if failed else "published_history") if records else "unavailable"
 
 
 def _kalshi_history(start, now, positions):
@@ -136,10 +121,9 @@ def _kalshi_history(start, now, positions):
 
 def recover(now, positions):
     first = (now - timedelta(days=DAYS)).replace(hour=0, minute=0, second=0, microsecond=0)
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        futures = {name: pool.submit(_archive_feed, name) for name in RECOVERY_SOURCES[:3]}
+    with ThreadPoolExecutor(max_workers=len(RECOVERY_SOURCES)) as pool:
+        futures = {name: pool.submit(_archive_feed, name) for name in RECOVERY_SOURCES if name != "kalshi-candles"}
         futures["kalshi-candles"] = pool.submit(_kalshi_history, first, now, positions)
-        futures["twse-history"] = pool.submit(_equity_history, first, now)
     data, status = [], {}
     for name in RECOVERY_SOURCES:
         rows, result = futures[name].result()
@@ -207,7 +191,8 @@ def audit_receipts(now, rounds, archived, recovery, statuses):
         day = row["observed_at"][:10]
         if start.date().isoformat() <= day <= now.date().isoformat():
             by_day[day][row["source"]] += 1
-    domains = {"news-history-2026": "news", "fred": "quantitative", "twse-history": "quantitative",
+    domains = {"news-history-2026": "news", "gdelt-2026-sample": "news", "fred": "quantitative",
+               "twse-equity-history": "quantitative", "twse-history": "quantitative",
                "kalshi-candles": "prediction", "polymarket-history": "prediction"}
     retrospective = []
     for i in range((now.date() - start.date()).days + 1):

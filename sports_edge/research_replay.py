@@ -363,7 +363,8 @@ def main():
         analysis_state = {"date": now.date().isoformat(), "quantitative": kept, "provider_status": provider_status}
     quantitative.extend(analysis_state.get("quantitative") or [])
     news.extend((previous or {}).get("collected_news") or [])
-    news.extend(row for row in recovered if row["domain"] == "news")
+    archive_news = [row for row in recovered if row["domain"] == "news" and row["data"].get("availability_basis") == "archived_snapshot"]
+    news.extend(archive_news)
     if args.collect:
         recent = [row for row in batches if _timestamp(row["as_of"]).replace(minute=0, second=0, microsecond=0) == now.replace(minute=0, second=0, microsecond=0)]
         if recent:
@@ -380,7 +381,7 @@ def main():
     state, publication = build_replay(batches, outcomes, news, quantitative, as_of=now, previous=previous,
                                       refresh=not args.skip_direct, forecast_archive=forecast_archive)
     if args.collect:
-        state["collected_news"] = _retained_news([*((previous or {}).get("collected_news") or []), *recent_news], now)
+        state["collected_news"] = _retained_news([*((previous or {}).get("collected_news") or []), *archive_news, *recent_news], now)
     if args.collect:
         state["last_source_health"] = live["source_health"]
     if state.get("last_source_health"):
