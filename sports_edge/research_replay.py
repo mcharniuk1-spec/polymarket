@@ -6,6 +6,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import os
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -334,15 +335,25 @@ def main():
         if last is None:
             cutoff = None
         archive = [_published(data, clock, commit) for clock, commit, data in snapshot_rounds(args.ref, after=cutoff)]
-    with research_store.connection(read_only=True) as conn:
-        conn.execute("set transaction read only")
-        database_size = conn.execute("select pg_database_size(current_database())").fetchone()[0]
-        batches, outcomes, news, quantitative = read_history(conn, after=last, ref=args.ref, marks_only=args.marks_only,
-                                                              archived=archive)
+    from psycopg import Error as DatabaseError
+
+    try:
+        with research_store.connection(read_only=True) as conn:
+            conn.execute("set transaction read only")
+            database_size = conn.execute("select pg_database_size(current_database())").fetchone()[0]
+            batches, outcomes, news, quantitative = read_history(conn, after=last, ref=args.ref, marks_only=args.marks_only,
+                                                                  archived=archive)
+        database_status = "read_available"
+    except (DatabaseError, RuntimeError):
+        database_size, database_status = None, "read_unavailable"
+        batches = [batch for batch in archive if last is None or _timestamp(batch["as_of"]) > last]
+        outcomes, news, quantitative = [], [], []
     recovered = []
     if args.reconcile or (args.collect and analysis_state.get("date") != now.date().isoformat()):
         stored_positions = ((previous or {}).get("book") or {}).get("positions") or []
+        print("Recovering public news, price series and recorded contracts.", flush=True)
         recovered, provider_status = recover(now, stored_positions)
+        print(json.dumps({"recovery": provider_status}), flush=True)
         now = datetime.now(timezone.utc)
         for row in recovered:
             row["first_seen_at"] = row["last_seen_at"] = now.isoformat()
@@ -399,9 +410,11 @@ def main():
         state["analysis"] = analysis_state
         correlations = correlation_report(quantitative, now)
         brief = decision_report(publication, state.get("latest_ranked", []), news, correlations, audit, as_of=now)
+        cap = os.environ.get("RESEARCH_MAX_DATABASE_MB") or "420"
         brief.update(paper_only=True, shadow=analysis_state.get("shadow"), provider_status=audit["provider_status"], runs=audit["runs"],
                      closed_hours=audit["closed_hours"], coverage=audit["coverage"],
-                     ingestion={"database_mib": round(database_size / 1024**2, 1)})
+                     ingestion={"status": database_status, "database_mib": round(database_size / 1024**2, 1) if database_size else None,
+                                "cap_mib": int(cap) if cap.isdecimal() else 420})
         _write(args.output / "decision-brief.json", brief)
     _write(args.output / "paper-replay.json", publication)
     _write(args.output / "paper-replay-state.json", state)

@@ -198,9 +198,14 @@ function decisionCard(row, index) {
   ]));
   const headlines = rows(row.news_links);
   if (valid(row.news_contribution_pp)) textLine(detail, "Headline contribution to model Yes probability " +
-    signedPoint(row.news_contribution_pp) + " · " + count(headlines.length) + " linked headlines");
+    signedPoint(row.news_contribution_pp) + " · " + count(headlines.length) + (headlines.length === 1 ? " linked headline" : " linked headlines"));
   textLine(detail, row.decision_reason || row.reason || row.rationale, "");
   textLine(detail, row.uncertainty || row.model_note);
+  textLine(detail, together(row.quant_series && typeof row.quant_series === "string" ? "Quantitative series " + row.quant_series : "",
+    row.probability_source ? "Forecast source " + human(row.probability_source) : ""));
+  for (const [name, value] of Object.entries(row.features || {})) {
+    if (valid(value)) textLine(detail, human(name) + " · " + (name.startsWith("odds_") ? pctPoint(value) : count(value)));
+  }
   const sources = [...rows(row.evidence), ...headlines, ...rows(row.quant_series), ...rows(row.quote_links)];
   if (row.quant_series && !Array.isArray(row.quant_series) && typeof row.quant_series === "object") sources.push(row.quant_series);
   if (sources.length) detail.append(evidenceList(sources));
@@ -240,8 +245,19 @@ function ranked(report) {
   const root = $("brief-ranked");
   root.replaceChildren();
   textLine(root, report.ranked?.method);
-  if (records.length) root.append(...records.map(decisionCard));
-  else root.append(node("p", "No ranked contracts are published in this brief.", "empty"));
+  if (records.length) {
+    const visible = 16;
+    root.append(...records.slice(0, visible).map(decisionCard));
+    if (records.length > visible) {
+      const more = node("button", "Show all " + count(records.length) + " ranked contracts", "button secondary");
+      more.type = "button";
+      more.addEventListener("click", () => {
+        more.replaceWith(...records.slice(visible).map((row, index) => decisionCard(row, index + visible)));
+        root.querySelectorAll("article summary")[visible]?.focus();
+      }, { once: true });
+      root.append(more);
+    }
+  } else root.append(node("p", "No ranked contracts are published in this brief.", "empty"));
 }
 
 function positionCard(row) {
@@ -256,7 +272,9 @@ function positionCard(row) {
   detail.append(node("summary", "Position details"), metrics([
     ["Entered", stamp(row.opened_at || row.entry_at)], ["Settled", stamp(row.settled_at || row.resolved_at)],
     ["Stake", money(row.stake)], ["Payout", money(row.payout)], ["Entry price", pct(row.entry_price)],
-    ["Entry basis", human(row.entry_basis)], ["Entry quote", stamp(row.quote_at)], ["Selected side forecast", pct(row.side_probability)],
+    ["Entry basis", human(row.entry_basis)], ["Entry quote", stamp(row.quote_at)], ["Quote available", stamp(row.quote_available_at)],
+    ["Quote source", human(row.quote_source)], ["Yes forecast", pct(row.probability)], ["Selected side forecast", pct(row.side_probability)],
+    ["Forecast source", human(row.probability_source)],
     ["Entry edge", valid(row.edge_pp) ? count(row.edge_pp, " pp") : pctPoint(row.edge ?? row.net_edge)],
     ["Outcome", human(row.outcome || row.official_outcome)], ["Evidence items", count(row.evidence_count)],
   ]));
@@ -264,7 +282,8 @@ function positionCard(row) {
   for (const [name, value] of Object.entries(row.features || {})) {
     if (valid(value)) textLine(detail, human(name) + " · " + count(value));
   }
-  const evidence = [...rows(row.evidence), ...rows(row.news_links), ...rows(row.quote_links)];
+  const evidence = [...rows(row.evidence), ...rows(row.news_links), ...rows(row.quant_series), ...rows(row.quote_links)];
+  if (row.quant_series && !Array.isArray(row.quant_series) && typeof row.quant_series === "object") evidence.push(row.quant_series);
   if (evidence.length) detail.append(evidenceList(evidence));
   const outcome = row.resolution_url || row.evidence_url || row.settlement_url;
   if (outcome) detail.append(link("Official result ↗", outcome));
@@ -362,6 +381,23 @@ function daily(report) {
       .sort((a, b) => String(a.date || a.as_of).localeCompare(String(b.date || b.as_of))).map((row) => [
         stamp(row.date || row.as_of), count(row.reviewed), count(row.forecasted), count(row.placed),
       ]), "No published daily observations."));
+  }
+  const providers = Object.entries(report.provider_status || {});
+  if (providers.length) {
+    root.append(node("h3", "Recovery sources"), table("Recovery sources", ["Provider", "Status", "Rows"],
+      providers.map(([name, value]) => [human(name), human(value.status), count(value.rows)]), "No recovery sources."));
+  }
+  const ingestion = report.ingestion || {};
+  if (valid(ingestion.database_mib)) textLine(root, together("Supabase storage " + count(ingestion.database_mib, " MiB"),
+    valid(ingestion.cap_mib) ? "Configured limit " + count(ingestion.cap_mib, " MiB") : ""));
+  const runs = rows(report.runs || receipts.runs);
+  if (runs.length) {
+    const details = node("details", "", "brief-method");
+    details.append(node("summary", "GitHub Actions executions (" + count(runs.length) + ")"),
+      table("GitHub Actions executions", ["Started (UTC)", "Workflow", "Trigger", "Conclusion", "Publication", "Run"],
+        runs.map((row) => [stamp(row.created_at || row.as_of), row.name, human(row.event), human(row.conclusion || row.status),
+          human(row.publication), link("View run ↗", row.url || row.run_url)]), "No executions are available."));
+    root.append(details);
   }
   if (!root.childElementCount) root.append(node("p", "No daily coverage is available.", "empty"));
   const top = $("brief-news");

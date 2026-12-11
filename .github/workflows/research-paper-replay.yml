@@ -4,6 +4,10 @@ on:
   schedule:
     - cron: '31 * * * *'
     - cron: '53 * * * *'
+  workflow_run:
+    workflows: ['Zeta Hourly Paper Research']
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       marks_only:
@@ -25,6 +29,7 @@ concurrency:
 
 jobs:
   replay:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 12
     outputs:
@@ -40,6 +45,7 @@ jobs:
           MARKS_ONLY: ${{ inputs.marks_only || 'false' }}
           RECONCILE: ${{ inputs.reconcile || 'false' }}
           RESEARCH_ACTIONS_TOKEN: ${{ github.token }}
+          RESEARCH_MAX_DATABASE_MB: ${{ vars.RESEARCH_MAX_DATABASE_MB || '420' }}
           RESEARCH_DATABASE_URL: ${{ secrets.RESEARCH_DATABASE_URL }}
         run: |
           set -euo pipefail

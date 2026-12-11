@@ -8,7 +8,7 @@ from .research_insights import _number
 from .research_learning import _article_index, _exact_timestamp, _probability
 from .research_replay_book import MAX_QUOTE_AGE, SETTLED, VENUES, _known, _offer
 
-RANK_LIMIT = 24
+RANK_LIMIT = 120
 OUTCOME_LIMIT = 8
 RECEIPT_LIMIT = 24
 NEWS_LIMIT = 10
@@ -218,7 +218,8 @@ def _rank(ranked, positions, now):
                   "close_at": _stamp(close), "quote_at": _stamp(quoted), "quote_available_at": _stamp(available),
                   "forecast_at": _stamp(forecast), "probability": _probability(row.get("probability")), "status": status,
                   "reason": str(reason)[:160], "news_links": links, "quant_series": quant, "evidence_count": evidence_count,
-                  "assessment_status": row.get("status"), "probability_source": row.get("probability_source"),
+                  "assessment_status": row.get("status"), "features": features if features_known else {},
+                  "probability_source": row.get("probability_source"), "probability_source": row.get("probability_source"),
                   "quote": quote if quote is not None else venue,
                   "venue_probability": venue if venue is not None else quote,
                   "quote_move": move if move is not None and -1 <= move <= 1 else None,
